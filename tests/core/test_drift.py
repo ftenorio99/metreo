@@ -126,6 +126,13 @@ def test_findings_never_contain_payload_data() -> None:
     [
         lambda: Scalar("float"),
         lambda: Scalar(()),
+        lambda: Scalar(5),
+        lambda: Scalar(None),
+        lambda: Scalar((["string"],)),
+        lambda: ListOf(5),
+        lambda: MapOf(5),
+        lambda: Field(5),
+        lambda: check_shape(None, 5),
         lambda: Obj({"com espaço": Field(Scalar("string"))}),
         lambda: Obj({"*": Field(Scalar("string"))}),
     ],

@@ -82,6 +82,10 @@ def test_merge_rejects_other_harness() -> None:
         lambda: result(WAITING, drift_findings=(WARNING,)),
         lambda: failed(drift_findings=(WARNING,)),
         lambda: result(generation=-1),
+        lambda: result(ABSENT, failure_reason=FailureReason.TIMEOUT),
+        lambda: result(DISABLED, failure_reason=FailureReason.TIMEOUT),
+        lambda: result(ABSENT, drift_findings=(WARNING,)),
+        lambda: result(DISABLED, drift_findings=(WARNING,)),
     ],
 )
 def test_forbidden_results(build) -> None:

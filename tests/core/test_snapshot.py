@@ -138,6 +138,11 @@ def test_valid_identity(overrides) -> None:
         {"limit_group": ""},
         {"limit_group": None},
         {"limit_group": "x" * 65},
+        {"limit_group": "a b"},
+        {"window": "rolling", "window_duration": 60, "window_kind": WindowKind.ROLLING},
+        # `monthly` aceita duração livre: só a regra de positividade rejeita estes
+        {"window": "monthly", "window_duration": 0},
+        {"window": "monthly", "window_duration": -1},
         {"window": ""},
         {"window": "05h"},
         {"window": "300m"},

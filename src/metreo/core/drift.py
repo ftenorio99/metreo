@@ -87,8 +87,10 @@ class Scalar:
     nullable: bool = False
 
     def __post_init__(self) -> None:
-        names = (self.types,) if isinstance(self.types, str) else tuple(self.types)
-        if not names or not set(names) <= _SCALAR_TYPES:
+        names = (self.types,) if isinstance(self.types, str) else self.types
+        if not isinstance(names, (tuple, list, set, frozenset)) or not names:
+            raise SnapshotContractError("tipo inválido no campo 'types'")
+        if not all(isinstance(name, str) and name in _SCALAR_TYPES for name in names):
             raise SnapshotContractError("tipo desconhecido no campo 'types'")
         object.__setattr__(self, "types", tuple(sorted(set(names))))
 
@@ -98,17 +100,26 @@ class ListOf:
     item: Node
     nullable: bool = False
 
+    def __post_init__(self) -> None:
+        _require_node(self.item, "item")
+
 
 @dataclass(frozen=True)
 class MapOf:
     value: Node
     nullable: bool = False
 
+    def __post_init__(self) -> None:
+        _require_node(self.value, "value")
+
 
 @dataclass(frozen=True)
 class Field:
     node: Node
     required: bool = True
+
+    def __post_init__(self) -> None:
+        _require_node(self.node, "node")
 
 
 @dataclass(frozen=True)
@@ -127,11 +138,18 @@ class Obj:
 
 type Node = Obj | ListOf | MapOf | Scalar
 
+
+def _require_node(node: object, field: str) -> None:
+    if not isinstance(node, (Obj, ListOf, MapOf, Scalar)):
+        raise SnapshotContractError(f"nó de formato inválido no campo '{field}'")
+
+
 type _Key = tuple[tuple[str, ...], DriftCategory, tuple[str, ...] | None, str | None]
 
 
 def check_shape(payload: object, shape: Node) -> tuple[DriftFinding, ...]:
     """Devolve os achados agregados e ordenados por caminho, categoria e tipo encontrado."""
+    _require_node(shape, "shape")
     counts: Counter[_Key] = Counter()
     _walk(payload, shape, (), counts)
     findings = (
