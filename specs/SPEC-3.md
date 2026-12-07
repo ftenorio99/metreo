@@ -13,17 +13,20 @@ O repositório passa a contar com o esqueleto instalável do pacote Python 3.14 
 1. **Estrutura modular em 4 camadas + núcleo compartilhado:** o pacote `src/metreo/` expõe os subpacotes `core/`, `collectors/`, `storage/`, `intelligence/` e `interfaces/` (com `interfaces/cli/`, `interfaces/tui/` e `interfaces/gnome/`), prontos para receber as implementações de F1–F14 sem acoplamento indevido e sem qualquer dependência da Fábrica Next.
 2. **Verificação automática de fronteiras arquiteturais:** a suíte de testes (`tests/test_architecture.py`) analisa a AST de todos os módulos `.py` sob `src/metreo/` (tratando imports absolutos e relativos) e falha se ocorrer qualquer violação da matriz de dependências abaixo:
 
-| Camada | Pode importar (dentro de `metreo`) | Proibido importar |
+| Camada / Módulo | Pode importar (dentro de `metreo`) | Proibido importar |
 |---|---|---|
-| `metreo.core` | apenas `metreo.core` | `collectors`, `storage`, `intelligence`, `interfaces` |
-| `metreo.collectors` | `metreo.core`, `metreo.collectors` | `storage`, `intelligence`, `interfaces` |
-| `metreo.storage` | `metreo.core`, `metreo.storage` | `collectors`, `intelligence`, `interfaces` |
-| `metreo.intelligence` | `metreo.core`, `metreo.intelligence` | `collectors`, `storage`, `interfaces` |
-| `metreo.interfaces.cli` | `core`, `collectors`, `storage`, `intelligence`, `interfaces.cli` | `interfaces.tui`, `interfaces.gnome` |
-| `metreo.interfaces.tui` | `core`, `collectors`, `storage`, `intelligence`, `interfaces.tui` | `interfaces.gnome` |
-| `metreo.interfaces.gnome` | `core`, `collectors`, `storage`, `intelligence`, `interfaces.gnome` | `interfaces.tui` |
+| `metreo` (`__init__.py`) | apenas `metreo` raiz | `core`, `collectors`, `storage`, `intelligence`, `interfaces` |
+| `metreo.__main__` | `metreo` raiz, `metreo.interfaces.cli` | `core`, `collectors`, `storage`, `intelligence`, `interfaces.tui`, `interfaces.gnome` |
+| `metreo.core` | `metreo` raiz, `metreo.core` | `collectors`, `storage`, `intelligence`, `interfaces` |
+| `metreo.collectors` | `metreo` raiz, `metreo.core`, `metreo.collectors` | `storage`, `intelligence`, `interfaces` |
+| `metreo.storage` | `metreo` raiz, `metreo.core`, `metreo.storage` | `collectors`, `intelligence`, `interfaces` |
+| `metreo.intelligence` | `metreo` raiz, `metreo.core`, `metreo.intelligence` | `collectors`, `storage`, `interfaces` |
+| `metreo.interfaces` (`__init__.py`) | `metreo` raiz, `metreo.core` | `interfaces.cli`, `interfaces.tui`, `interfaces.gnome`, `collectors`, `storage`, `intelligence` |
+| `metreo.interfaces.cli` | `metreo` raiz, `core`, `collectors`, `storage`, `intelligence`, `interfaces.cli` | `interfaces.tui`, `interfaces.gnome` |
+| `metreo.interfaces.tui` | `metreo` raiz, `core`, `collectors`, `storage`, `intelligence`, `interfaces.tui` | `interfaces.cli`, `interfaces.gnome` |
+| `metreo.interfaces.gnome` | `metreo` raiz, `core`, `collectors`, `storage`, `intelligence`, `interfaces.gnome` | `interfaces.cli`, `interfaces.tui` |
 
-3. **Ponto de entrada mínimo da CLI:** executar `uv run metreo --version` ou `uv run python -m metreo --version` imprime `metreo <versão>` (lida de `metreo.__version__`) em `stdout` com código de saída `0`, sem exigir sessão gráfica ou bibliotecas GTK/GI. Passar um argumento desconhecido (ex.: `metreo --invalido`) retorna código de saída diferente de zero com mensagem de uso em `stderr`.
+3. **Ponto de entrada mínimo da CLI:** executar `uv run metreo --version` ou `uv run python -m metreo --version` imprime `metreo <versão>` (lida de `metreo.__version__`) em `stdout` com código de saída `0`, sem exigir sessão gráfica ou bibliotecas GTK/GI. Invocar `metreo` sem argumentos imprime a ajuda/uso em `stdout` e retorna `0`. Passar um argumento desconhecido (ex.: `metreo --invalido`) retorna código de saída `2` (diferente de zero) com mensagem de erro/uso em `stderr`.
 4. **Automação local e CI:** `make install` sincroniza o ambiente a partir de `uv.lock` (`uv sync --frozen`), `make lint` valida lint e formatação com `ruff`, `make test` roda `pytest`, e `.github/workflows/ci.yml` executa esses mesmos comandos a cada `pull_request` e `push` na `main`.
 5. **Registro arquitetural e governança:** os ADRs `0001` (stack/Ubuntu/GNOME/camadas) e `0002` (coordenação de estado compartilhado em disco local) ficam versionados em `docs/adr/`, `AGENTS.md` passa a documentar a stack e os comandos reais na seção "Projeto", e o Resource Monitor atual permanece intocado.
 
@@ -34,12 +37,12 @@ nenhuma (Interface: não)
 | ID | Critério | Verificação |
 |---|---|---|
 | CA1 | O pacote `src/metreo/` contém `core/`, `collectors/`, `storage/`, `intelligence/` e `interfaces/` (`cli/`, `tui/`, `gnome/`), é instalável via `pyproject.toml` (`hatchling`) e não contém dependência nem referência operacional à Fábrica Next. | unitário (`tests/test_package_structure.py` via `make test`) |
-| CA2 | O verificador arquitetural em `tests/test_architecture.py` valida toda a matriz de fronteiras da tabela de Comportamento esperado em todos os arquivos `.py` de `src/metreo/`, cobrindo imports absolutos (`import ...`, `from metreo... import ...`) e relativos (`from ..storage import ...`), e falha ao detectar violações. | unitário (`tests/test_architecture.py` com casos positivo e negativos sintéticos — absoluto e relativo — via `make test`) |
-| CA3 | `uv run metreo --version` e `uv run python -m metreo --version` imprimem `metreo <versão>` (consistente com `metreo.__version__`) em `stdout` e retornam código `0` em ambiente headless; um argumento inválido retorna código diferente de `0` com mensagem em `stderr`. | unitário (`tests/test_cli.py` via `make test`) |
+| CA2 | O verificador arquitetural em `tests/test_architecture.py` valida toda a matriz de fronteiras da tabela de Comportamento esperado em todos os arquivos `.py` de `src/metreo/` (incluindo `__init__.py`, `__main__.py` e `interfaces/__init__.py`), cobrindo imports absolutos (`import ...`, `from metreo... import ...`) e relativos (`from ..storage import ...`) tanto em módulos comuns (`is_package=False`) quanto em pacotes (`is_package=True`), e falha ao detectar violações. | unitário (`tests/test_architecture.py` com casos positivo e negativos sintéticos — absoluto e relativo, pacote e módulo — via `make test`) |
+| CA3 | `uv run metreo --version` e `uv run python -m metreo --version` imprimem `metreo <versão>` (consistente com `metreo.__version__`) em `stdout` e retornam código `0` em ambiente headless; `metreo` sem argumentos imprime a ajuda em `stdout` e retorna `0`; um argumento inválido retorna código `2` (diferente de `0`) com mensagem em `stderr`. | unitário (`tests/test_cli.py` cobrindo `main()`, `python -m metreo` e o console script `metreo` via `make test`) |
 | CA4 | `.python-version` fixa `3.14`, `pyproject.toml` declara `requires-python = ">=3.14"`, build backend `hatchling`, grupo de desenvolvimento (`ruff`, `pytest`) e entrypoint `metreo`, e `uv.lock` está versionado e sincronizável com `uv sync --frozen`. | manual (leitura de `.python-version`, `pyproject.toml` e `uv.lock`) e execução de `make install` |
 | CA5 | `Makefile` define os alvos `install`, `lint` (`ruff check .` e `ruff format --check .`) e `test` (`pytest`), e todos terminam com código `0` na árvore limpa. | manual (execução de `make install`, `make lint` e `make test` na worktree da issue) |
 | CA6 | `.github/workflows/ci.yml` executa em `pull_request` e `push` para `main` com `permissions: contents: read`, `concurrency` com `cancel-in-progress: true`, ações de terceiros fixadas por SHA completo (`actions/checkout` e `astral-sh/setup-uv`), instalação via `make install` e execução de `make lint` e `make test`, sem uso de secrets. | manual (leitura de `.github/workflows/ci.yml` e execução verde do workflow `CI` no PR da issue) |
-| CA7 | `docs/adr/0001-stack-python-ubuntu-gnome.md` e `docs/adr/0002-coordenacao-estado-compartilhado-local.md` documentam respectivamente a decisão de stack/Ubuntu/GNOME/fronteira de camadas e o modelo de coordenação de estado compartilhado (`$XDG_STATE_HOME/metreo/`, escrita atômica, `fcntl.flock`, TTL/*single-flight*, sem daemon obrigatório no M1), com alternativas consideradas e consequências. | manual (leitura de `docs/adr/0001-stack-python-ubuntu-gnome.md` e `docs/adr/0002-coordenacao-estado-compartilhado-local.md`) |
+| CA7 | `docs/adr/0001-stack-python-ubuntu-gnome.md` e `docs/adr/0002-coordenacao-estado-compartilhado-local.md` documentam respectivamente a decisão de stack/Ubuntu/GNOME/fronteira de camadas e o modelo de coordenação de estado compartilhado (`$XDG_STATE_HOME/metreo/`, zero segredos em disco, escrita atômica, separação entre trava *single-flight* por coletor com `LOCK_NB` e trava curta de escrita, sem daemon obrigatório no M1), com alternativas consideradas e consequências; ambos são atualizados de `proposto` para `aceito` no PR de implementação após `spec-aprovada`. | manual (leitura de `docs/adr/0001-stack-python-ubuntu-gnome.md` e `docs/adr/0002-coordenacao-estado-compartilhado-local.md`) |
 | CA8 | `.gitignore` ignora `.venv/`, caches Python/Ruff/Pytest, artefatos de build e `.env*` (exceto `.env.example`); `AGENTS.md` atualiza a seção "Stack e comandos" com os comandos reais da fundação; `README.md` descreve a estrutura inicial e como instalar/rodar lint e testes; nenhum arquivo do Resource Monitor atual é alterado. | manual (leitura de `.gitignore`, `AGENTS.md`, `README.md` e `git diff`) |
 
 ## Fora de escopo
@@ -68,7 +71,7 @@ nenhuma (Interface: não)
   - `src/metreo/interfaces/__init__.py` — camada de interfaces.
   - `src/metreo/interfaces/cli/__init__.py` e `src/metreo/interfaces/cli/main.py` — ponto de entrada mínimo `main(argv: Sequence[str] | None = None) -> int` usando `argparse` (somente `--version` nesta fundação).
   - `src/metreo/interfaces/tui/__init__.py` — espaço reservado da TUI (M1/F5).
-  - `src/metreo/interfaces/gnome/__init__.py` — espaço reservado do indicador GNOME e notificações (M4/F12).
+  - `src/metreo/interfaces/gnome/__init__.py` — espaço reservado do indicador GNOME (M4/F12); notificações nativas independentes do indicador poderão residir em subpacote próprio (ex.: `src/metreo/interfaces/notifications/`) quando M4 for especificado.
   - `tests/test_package_structure.py` — valida existência e importabilidade das camadas e ausência de acoplamento à Fábrica Next.
   - `tests/test_architecture.py` — verificador AST de fronteiras de importação (absolutos e relativos) + testes negativos sintéticos.
   - `tests/test_cli.py` — valida `metreo --version`, `python -m metreo --version` e erro em argumento inválido.
@@ -82,8 +85,8 @@ nenhuma (Interface: não)
 
 **Interfaces:**
 - `metreo.__version__: str` — versão semântica do pacote (`"0.1.0"`).
-- `metreo.interfaces.cli.main.main(argv: Sequence[str] | None = None) -> int` — ponto de entrada CLI (`metreo --version` → imprime `metreo 0.1.0\n` e retorna `0`; argumento desconhecido → imprime uso em `stderr` e retorna código de erro padrão do `argparse`, `2`).
-- `tests.test_architecture.find_boundary_violations(source: str, module_name: str) -> list[str]` — função pura usada para verificar tanto o código real em `src/metreo/` quanto os casos negativos sintéticos.
+- `metreo.interfaces.cli.main.main(argv: Sequence[str] | None = None) -> int` — ponto de entrada CLI usando `argparse`, capturando `SystemExit` (ou tratando `--version` sem disparar `SystemExit`) para garantir retorno `int` em chamadas programáticas: `--version` → imprime `metreo 0.1.0\n` em `stdout` e retorna `0`; sem argumentos → imprime ajuda em `stdout` e retorna `0`; argumento desconhecido → imprime erro/uso em `stderr` e retorna `2`. Tanto `src/metreo/__main__.py` quanto o console script `metreo` (via wrapper `cli_entry()` ou retorno de `main()`) encerram o processo com o código retornado por `main()`.
+- `tests.test_architecture.find_boundary_violations(source: str, module_name: str, *, is_package: bool = False) -> list[str]` — função pura que resolve imports absolutos e relativos (considerando `is_package` para calcular corretamente `node.level` em `__init__.py` vs. módulos comuns) e retorna a lista de violações com origem e destino proibido.
 
 **Decisões:**
 - **Stack e linguagem definitiva em Python 3.14 com `uv`/`pyproject.toml`, `ruff`, `pytest`, Textual (M1/F5) e PyGObject/GI (M4/F12)** *(recomendação da triagem)* — reaproveita os 4 coletores nativos comprovados na baseline sem reescrita e alinha-se ao Python 3.14 nativo do Ubuntu 26.04 LTS para integração com `python3-gi`/AppIndicator em M4. Alternativa descartada: Go ou Rust (maior atrito com GNOME/GTK/AppIndicator e perda do reaproveitamento direto da baseline Python) e Python 3.15 (ainda não é o Python do sistema no Ubuntu 26.04 LTS).
@@ -106,9 +109,9 @@ nenhuma (Interface: não)
 
 ## Testes
 Todos os testes automatizados rodam com `make test` (`uv run pytest`) e o lint/formatação com `make lint` (`uv run ruff check . && uv run ruff format --check .`):
-- `tests/test_package_structure.py` (CA1): importa `metreo`, `metreo.core`, `metreo.collectors`, `metreo.storage`, `metreo.intelligence`, `metreo.interfaces`, `metreo.interfaces.cli`, `metreo.interfaces.tui` e `metreo.interfaces.gnome`, verificando `metreo.__version__` não vazio.
-- `tests/test_architecture.py` (CA2): percorre todos os arquivos `.py` sob `src/metreo/` validando a matriz de fronteiras (zero violações no repositório) e executa testes negativos sintéticos verificando que imports proibidos — absolutos (`from metreo.storage import x`, `import metreo.interfaces.tui`) e relativos (`from ..storage import x`, `from ..gnome import y`) — são rejeitados com mensagem clara.
-- `tests/test_cli.py` (CA3): testa `main(["--version"])` e subprocesso `python -m metreo --version` (saída `metreo <versão>`, código `0`) e `main(["--invalido"])` (código `!= 0`, saída em `stderr`).
+- `tests/test_package_structure.py` (CA1): importa `metreo`, `metreo.core`, `metreo.collectors`, `metreo.storage`, `metreo.intelligence`, `metreo.interfaces`, `metreo.interfaces.cli`, `metreo.interfaces.tui` e `metreo.interfaces.gnome`, verifica `metreo.__version__` não vazio e valida objetivamente que `pyproject.toml` e todos os arquivos `.py` em `src/metreo/` não declaram dependência nem referência operacional à Fábrica Next (`fabrica`).
+- `tests/test_architecture.py` (CA2): percorre todos os arquivos `.py` sob `src/metreo/` (incluindo `__init__.py`, `__main__.py` e `interfaces/__init__.py`) passando `is_package=(path.name == "__init__.py")` e validando a matriz completa de fronteiras (zero violações no repositório); executa testes negativos sintéticos verificando que imports proibidos — absolutos (`from metreo.storage import x`, `import metreo.interfaces.tui`) e relativos (`from ..storage import x`, `from ..gnome import y`) em módulos comuns (`is_package=False`) e em pacotes (`is_package=True`) — são rejeitados com mensagem clara contendo origem e destino proibido.
+- `tests/test_cli.py` (CA3): testa `main(["--version"])` (`stdout` = `metreo <versão>`, retorno `0`), `main([])` (`stdout` contém ajuda/uso, retorno `0`), `main(["--invalido"])` (retorno `2`, mensagem em `stderr`), além da execução em subprocesso tanto de `python -m metreo --version` quanto do console script instalado `metreo --version` (`Path(sys.executable).parent / "metreo"`).
 
 ## Passos de produção
 nenhum
@@ -119,3 +122,4 @@ nenhum
 
 ## Histórico
 - 2026-12-07: criação.
+- 2026-12-07: ajuste após revisão independente — matriz completa de fronteiras (incluindo raiz, `__main__`, `interfaces/__init__.py` e isolamento entre `cli`/`tui`/`gnome`), parâmetro `is_package` em `find_boundary_violations`, separação de trava `LOCK_NB` por coletor e zero segredos no ADR 0002, contrato `main() -> int` com `argparse` e ampliação da cobertura de testes de CA1/CA3.

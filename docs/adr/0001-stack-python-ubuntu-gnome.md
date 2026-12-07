@@ -14,11 +14,13 @@ Adotar **Python 3.14** como runtime base (fixado em `.python-version` com `requi
 Para as interfaces futuras nos marcos seguintes, a stack prevê **Textual** para a TUI (M1/F5) e **PyGObject (`gi`)** para o indicador GNOME AppIndicator/SNI e validação de `Gio.Notification` (M4/F12), mantendo a CLI e o núcleo totalmente independentes de bibliotecas gráficas. A escolha de **Python 3.14** (em manutenção ativa *bugfix* até outubro de 2030 e Python nativo do Ubuntu 26.04 LTS) evita incompatibilidade de ABI com os pacotes de sistema `python3-gi` e `gir1.2-ayatanaappindicator3-0.1` na distribuição Ubuntu, ao mesmo tempo em que permite empacotamento reproduzível via `uv`/wheel ou `.deb` em M4.
 
 O código-fonte vive em `src/metreo/` com fronteira lógica verificável em testes estáticos (`ast`):
-- `metreo.core`: contratos neutros e utilitários base (não importa nenhuma das 4 camadas);
-- `metreo.collectors`: núcleo de coleta (importa apenas `metreo.core`);
-- `metreo.storage`: persistência e coordenação local (importa apenas `metreo.core`);
-- `metreo.intelligence`: inteligência operacional — ICS, saúde, alertas e custos (importa apenas `metreo.core`);
-- `metreo.interfaces`: superfícies `cli`, `tui` e `gnome` (orquestram as demais camadas; nenhuma camada pode importar `interfaces`; `cli` não importa `tui` nem `gnome`, e `tui` não importa `gnome`).
+- `metreo` (`__init__.py`): metadados do pacote raiz (como `__version__`), sem importar nenhuma das 4 camadas;
+- `metreo.__main__`: ponto de entrada `python -m metreo`, restrito ao pacote raiz e a `metreo.interfaces.cli`;
+- `metreo.core`: contratos neutros e utilitários base (importa apenas o pacote raiz `metreo` e `metreo.core`; nunca importa as 4 camadas);
+- `metreo.collectors`: núcleo de coleta (importa apenas `metreo` raiz, `metreo.core` e `metreo.collectors`);
+- `metreo.storage`: persistência e coordenação local (importa apenas `metreo` raiz, `metreo.core` e `metreo.storage`);
+- `metreo.intelligence`: inteligência operacional — ICS, saúde, alertas e custos (importa apenas `metreo` raiz, `metreo.core` e `metreo.intelligence`);
+- `metreo.interfaces`: agregador neutro (`__init__.py` não importa `cli`, `tui` nem `gnome` para preservar o uso headless) contendo as superfícies `cli`, `tui` e `gnome`, que orquestram `core`, `collectors`, `storage` e `intelligence` sem que nenhuma camada importe `interfaces` e sem acoplamento entre as superfícies (`cli`, `tui` e `gnome` nunca importam umas às outras). Quando as notificações nativas independentes do indicador GNOME forem especificadas em M4 (F12), poderão residir em subpacote dedicado (ex.: `metreo.interfaces.notifications`) para preservar essa independência.
 
 ## Alternativas consideradas
 | Alternativa | Por que não |
