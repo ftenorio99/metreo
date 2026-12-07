@@ -1,6 +1,6 @@
 # ADR 0001: Stack em Python 3.14 com uv e fronteira lógica de 4 camadas
 
-**Status:** proposto · **Data:** 2026-12-07 · **Origem:** issue #3
+**Status:** aceito · **Data:** 2026-12-07 · **Origem:** issue #3
 
 ## Contexto
 O METREO é um produto independente, *local-first* e focado em Linux (Ubuntu/GNOME Wayland), destinado a consolidar franquias, ritmo de consumo sustentável (ICS), saúde de provedores, tokens e custos estimados dos *coding agents* Claude Code, OpenAI Codex CLI, Google Antigravity e OpenCode (`docs/prd.md`). A fundação do marco M1 (item 1 do fatiamento) precisa definir a linguagem, o gerenciador de ambiente, as ferramentas de qualidade e a organização modular do código considerando:

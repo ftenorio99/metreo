@@ -1,6 +1,6 @@
 # ADR 0002: Coordenação de estado compartilhado em disco local sem daemon obrigatório no M1
 
-**Status:** proposto · **Data:** 2026-12-07 · **Origem:** issue #3
+**Status:** aceito · **Data:** 2026-12-07 · **Origem:** issue #3
 
 ## Contexto
 O PRD do METREO (`docs/prd.md`, Requisitos não funcionais e F3/F4/F5/F12) exige que TUI, indicador GNOME, CLI e integrações de statusline/`tmux` consumam **informações compartilhadas**, evitando polling redundante, processos duplicados, condições de corrida e escritas concorrentes, sem que leituras de exibição precisem disparar novas coletas a cada invocação. Ao mesmo tempo, o produto prioriza baixa pegada operacional em Linux *local-first* e não impõe um daemon residente obrigatório na arquitetura inicial.
