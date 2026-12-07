@@ -18,7 +18,7 @@ O usuário instala e desinstala a captura do METREO sem perder a statusline que 
 | `metreo claude uninstall` | usuário | devolve a `statusLine` anterior |
 | `metreo claude statusline --config-dir <dir> --state-dir <dir>` | Claude Code | lê uma cópia do stdin e captura |
 
-`install` e `uninstall` saem com 0 quando fazem ou quando não há o que fazer, e com 1 quando recusam. Toda recusa explica o motivo em stderr e não altera arquivo nenhum. Nenhuma mensagem reproduz o comando anterior nem outro valor do `settings.json`. Os dois rodam sob uma trava própria; sem obtê-la em 5 s, recusam.
+`install` e `uninstall` saem com 0 quando fazem ou quando não há o que fazer, e com 1 quando recusam. Toda recusa explica o motivo em stderr e não altera arquivo nenhum. Nenhuma mensagem reproduz o comando anterior nem outro valor do `settings.json`. Os dois rodam sob as travas descritas em "Travas".
 
 O diretório de configuração é `$CLAUDE_CONFIG_DIR`; sem a variável (ou vazia), `~/.claude`. O caminho é sempre tornado absoluto e resolvido (`os.path.realpath`) antes de ir para o comando ou o registro e antes de qualquer comparação; um valor relativo parte do diretório atual. O arquivo é o `settings.json` dele. Configurações de projeto e gerenciadas não são lidas nem alteradas.
 
@@ -49,38 +49,44 @@ Sem comando anterior:
 
 `tee -p` continua copiando quando um dos destinos fecha. Se o `tee` não puder rodar, o `cat` entrega a entrada.
 
-**Tempo:** o comando anterior só vê o fim da entrada quando o METREO termina. O limite rígido é de 1 s (`SIGKILL`), e só a captura daquela execução se perde. A captura recebe a entrada mesmo quando o comando anterior não a lê.
+**Exceções à garantia:**
+- o próprio shell ou o `tee` é encerrado pelo sistema ou pelo Claude Code no meio da entrada;
+- no `bash`, um processo em segundo plano do comando anterior que não redirecione o próprio stdin passa a disputar a entrada com o primeiro plano (no `dash` não ocorre). Isso independe do METREO.
+
+**Tempo:** o comando anterior só vê o fim da entrada quando o METREO termina. O limite rígido é de 1 s (`SIGKILL`), e só a captura daquela execução se perde. A captura recebe a entrada inteira quando o comando anterior a lê, termina sem ler ou quando ela cabe no buffer do pipe. Com o anterior vivo, sem ler uma entrada maior que o buffer, o `tee` bloqueia e o METREO é cortado em 1 s.
 
 - O shell que o Claude Code já usa executa o comando anterior, com o mesmo ambiente, e ele define a saída e o código de saída.
 - `<python>` é `sys.executable`, sem resolver links. `<estado>` é o diretório de estado do METREO resolvido na instalação, para o ambiente do Claude Code não mudar o destino. Os três caminhos vão sempre entre aspas simples, com cada apóstrofo escrito como `'\''`.
-- **Reconhecimento:** é do METREO só o comando que, depois de extraídos os caminhos e o `<ANTERIOR>`, é reproduzido byte a byte por um dos dois formatos. Um comando que contenha `metreo claude statusline` e não seja reconhecido é **estranho**: `install` e `uninstall` recusam.
-- Editar o `<ANTERIOR>` dentro dos parênteses mantém o reconhecimento, e `uninstall` devolve a versão editada.
+- **Comando anterior válido:** não é vazio nem só espaços, não contém `metreo claude statusline`, é codificável em UTF-8 sem NUL e é um comando completo sozinho, aprovado por `/bin/sh -n`. O texto vai a esse processo **só por stdin**, nunca por argumento ou arquivo, e a saída e os erros dele são descartados. Se `/bin/sh -n` não puder rodar, o comando não é válido.
+- **Reconhecimento:** é do METREO só o comando que, depois de extraídos os caminhos e o `<ANTERIOR>`, é reproduzido byte a byte por um dos dois formatos e, no formato com anterior, tem um `<ANTERIOR>` válido. Um comando que contenha `metreo claude statusline` e não seja reconhecido é **estranho**: `install` e `uninstall` recusam.
+- Editar o `<ANTERIOR>` dentro dos parênteses mantém o reconhecimento enquanto ele continuar válido, e `uninstall` devolve a versão editada. Um estágio acrescentado depois dos parênteses, como `| (cat)`, torna o comando estranho.
 - O METREO nunca localiza nem executa o comando anterior; por isso reinstalar não cria recursão.
 
 ### Um perfil por vez
 Nesta etapa, só um diretório de configuração pode ter a captura instalada.
 - `install.json` guarda só a versão e o diretório de configuração instalado.
-- `install` em outro perfil recusa se o `settings.json` do perfil registrado ainda tem comando do METREO (reconhecido ou estranho) ou não pode ser lido como JSON. Se o arquivo não existe mais ou não tem esse comando, o registro é substituído e **o `capture.json` é apagado**.
+- **Primeira verificação do `install`,** antes de qualquer linha da tabela "Instalação" que altere arquivo: o registro do diretório de estado de destino. Se ele aponta para outro perfil, `install` recusa quando o `settings.json` daquele perfil ainda tem comando do METREO (reconhecido ou estranho) ou não pode ser lido como JSON. Se o arquivo não existe mais ou não tem esse comando, o perfil está liberado: o registro é substituído e **o `capture.json` é apagado**. Isso vale também quando este perfil já tem o comando do METREO.
 - `install.json` corrompido ou de versão desconhecida: `install` recusa e explica que ele pode ser apagado depois de confirmar que nenhum outro perfil usa o METREO.
 - `statusline` só grava quando (a) o diretório de configuração do seu ambiente é o de `--config-dir` e (b) o registro existe e aponta para ele, conferido já com a trava de captura. Um `settings.json` copiado para outro perfil, ou um comando que sobrou depois de `uninstall`, não grava nada.
 - `capture.json` guarda o diretório de configuração de origem. Se divergir do registro, é tratado como vazio.
-- Apagar ou substituir o registro e apagar o `capture.json` acontecem com a trava de captura, para uma execução em andamento não recriar o arquivo.
+- `install` e `uninstall` só apagam o registro e a captura de um diretório de estado quando aquele registro aponta para o perfil em que rodam. A única exceção é a substituição de um perfil liberado, descrita acima.
 - O limite vale por diretório de estado: instalações com `XDG_STATE_HOME` diferentes não se enxergam, mas também não misturam dados.
 
 ### Instalação
 | Situação | Resultado |
 |---|---|
 | diretório de configuração inexistente | recusa |
+| registro de destino ocupado por outro perfil, corrompido ou de versão desconhecida | recusa (ver "Um perfil por vez") |
 | `settings.json` inexistente | cria só com `statusLine` |
 | JSON inválido ou raiz que não é objeto | recusa |
 | `statusLine` que não é `{"type": "command", "command": <texto não vazio>}`, com ou sem outros campos | recusa |
 | sem `statusLine` | adiciona `type` e `command` (formato sem anterior) |
 | com `statusLine` de outro comando | troca **só** `command` (formato com anterior) |
-| comando anterior que contém `<<` ou termina em número ímpar de `\` | recusa: não dá para envolvê-lo sem mudar o sentido |
-| já instalado, mesmos caminhos | nada muda no `settings.json`; recria o registro se faltar |
-| já instalado, caminhos diferentes | regrava com os caminhos novos e o mesmo `<ANTERIOR>`; se o diretório de estado mudou, apaga o registro e a captura do antigo |
+| comando anterior inválido, ou que contém `<<` ou termina em número ímpar de `\` | recusa: não dá para envolvê-lo sem mudar o sentido |
+| já instalado, mesmos caminhos | nada muda no `settings.json`; grava o registro se faltar ou apontar para um perfil liberado |
+| já instalado, caminhos diferentes (inclusive `--config-dir` de outro perfil, num arquivo copiado) | regrava com os caminhos novos e o mesmo `<ANTERIOR>` e grava o registro; se o diretório de estado mudou, apaga o registro e a captura do antigo **só se aquele registro apontar para este perfil** |
 | comando estranho | recusa |
-| caminho do Python, da configuração ou do estado com caractere de controle | recusa |
+| caminho do Python, da configuração ou do estado com caractere de controle ou não codificável em UTF-8 | recusa |
 | `<python> -I -m metreo --version`, `/usr/bin/tee -p` ou `/usr/bin/timeout` falham | recusa |
 | arquivo mudou entre a leitura e a troca | recusa |
 | `disableAllHooks` verdadeiro | instala e avisa que a statusline não vai rodar |
@@ -93,11 +99,21 @@ A desinstalação depende só do `settings.json`.
 | `settings.json` inexistente, sem `statusLine` ou com comando sem relação com o METREO | não altera o `settings.json`, sai 0 |
 | JSON inválido ou raiz que não é objeto | recusa |
 | comando reconhecido com anterior | `command` volta a ser o `<ANTERIOR>`; os outros campos ficam como estão hoje |
-| comando reconhecido sem anterior | remove a chave `statusLine` |
+| comando reconhecido sem anterior | remove a chave `statusLine` inteira, inclusive campos acrescentados depois, como `padding` ou `refreshInterval` |
 | comando estranho | recusa e avisa que o comando anterior continua legível no próprio arquivo |
 | arquivo mudou entre a leitura e a troca | recusa |
 
 Quando sai com 0, apaga o registro e o `capture.json` se o registro aponta para este perfil, inclusive como sobra de uma desinstalação interrompida. Se havia registro e o comando atual não é do METREO, avisa em stderr que ele pode estar encadeado em outro lugar (um wrapper, por exemplo); sem o registro, esse resto não grava mais nada. Registro ilegível é mantido, com aviso. O diretório de estado usado é o do comando instalado; sem comando, o do ambiente atual.
+
+Se o `--config-dir` do comando removido não é o perfil atual (arquivo copiado ou compartilhado por link), o comando é removido, o registro e a captura do outro perfil ficam, e um aviso em stderr diz que ele pode ter perdido a captura e que `uninstall` nele limpa as sobras. O aviso não reproduz caminhos do comando.
+
+### Travas
+`install` e `uninstall` obtêm todas as travas **antes de qualquer escrita**, com um prazo total de 5 s; sem todas, recusam sem alterar nada. A ordem é:
+1. o próprio diretório de configuração (`flock` no diretório, sem criar arquivo), para execuções com `XDG_STATE_HOME` diferentes se excluírem;
+2. a trava de instalação de cada diretório de estado envolvido (o de destino e o do comando instalado, em ordem de caminho);
+3. a trava de captura de cada um, na mesma ordem.
+
+O `settings.json` e os registros são lidos de novo já com as travas; se o diretório de estado do comando mudou nesse intervalo, recusam. As travas ficam até o fim, e os arquivos de trava nunca são apagados. Sem diretório de configuração, `uninstall` não tem o que fazer no arquivo e usa só as travas de estado.
 
 ### Escrita do `settings.json`
 - Atômica: arquivo temporário `0o600` com prefixo `.metreo-tmp-` no mesmo diretório do destino, com `fsync` antes de ser renomeado (ADR 0002). Falha apaga o temporário.
@@ -105,7 +121,7 @@ Quando sai com 0, apaga o registro e o `capture.json` se o registro aponta para 
 - Mantém as permissões do arquivo (novo: `0o600`). Se for link simbólico, grava no destino sem trocar o link.
 - Os dados são preservados; a formatação passa a ser JSON com 2 espaços, sem escapar acentos e com quebra de linha final. Um arquivo criado pelo `install` fica como `{}` depois do `uninstall`.
 - Nenhuma cópia do `settings.json` é guardada.
-- A ordem é: conferir que o arquivo não mudou, gravar o registro, renomear. Um registro sem comando correspondente é inofensivo.
+- A ordem no `install` é: conferir que o arquivo não mudou, gravar o registro, renomear e só então apagar o estado antigo. No `uninstall`: renomear e depois apagar o registro e a captura. Um registro sem comando correspondente não grava nada.
 
 ### Execução da statusline
 `metreo claude statusline` anota o horário em que começou, lê o stdin até o fim, tenta capturar e sai com 0. Não escreve nada em stdout. Qualquer falha é engolida. A espera pela trava de captura é de no máximo 200 ms; passado o prazo, aquela captura é descartada. A gravação usa temporário e `fsync`; sobras de uma execução morta pelo limite são removidas na captura seguinte, já com a trava.
@@ -123,6 +139,7 @@ Nenhum outro campo do stdin é guardado. `capture.json` corrompido ou de versão
 
 | Stdin | Efeito |
 |---|---|
+| vazio (por exemplo, quando o `cat` substitui o `tee`) | nada muda |
 | não é JSON, ou a raiz não é objeto | registra a falha `invalid_response` |
 | execução iniciada antes da já registrada para a mesma sessão (chegou atrasada) | nada muda |
 | sem a chave `rate_limits`, ou `rate_limits` objeto vazio depois de retirar `spend_limit` | só atualiza o registro da sessão; sem `session_id` e duração válidos, nada muda |
@@ -184,13 +201,13 @@ nenhuma (Interface: não)
 | ID | Critério | Verificação |
 |---|---|---|
 | CA1 | Cada linha da tabela "Instalação" produz o resultado descrito; nas recusas, os bytes de `settings.json` e do registro não mudam | unitário `tests/test_claude_install.py` |
-| CA2 | Cada linha da tabela "Desinstalação" produz o resultado descrito; instalar e desinstalar devolve o mesmo conteúdo JSON e o mesmo `command` byte a byte; um `refreshInterval` alterado no meio é mantido; uma segunda desinstalação limpa as sobras de uma interrompida; comando trocado por fora gera o aviso | unitário `test_claude_install.py` |
-| CA3 | Reconhecimento: comandos com aspas, espaços, várias linhas, comentário no fim e só comentário fazem a ida e volta; `2>/dev/null` acrescentado, `algo \|` na frente e o comando do METREO dentro de outro são estranhos; um `<ANTERIOR>` editado continua reconhecido; instalar duas vezes não aninha | unitário `test_claude_install.py` |
-| CA4 | Um perfil por vez: cada regra de "Um perfil por vez", inclusive `CLAUDE_CONFIG_DIR` vazia, relativa, com `/` final e por link; `XDG_STATE_HOME` ausente, relativa e alterada numa reinstalação; troca de perfil sem `uninstall` não mostra a captura antiga; e uma captura em andamento não recria o arquivo apagado | unitário `test_claude_install.py` |
-| CA5 | Permissões, link simbólico, formatação, `fsync` e escrita atômica seguem as regras; falha injetada antes da troca deixa o original intacto e sem temporário; sobra com o prefixo é removida; a trava ocupada por mais de 5 s causa recusa | unitário `test_claude_install.py` |
-| CA6 | Com um segredo sintético no comando anterior e em `env`, ele não aparece em nenhum arquivo sob o estado do METREO, nas saídas de `install` e `uninstall` (sucesso, recusas e erros) nem nos argumentos do processo do METREO | unitário e subprocesso `test_claude_install.py` |
+| CA2 | Cada linha da tabela "Desinstalação" produz o resultado descrito; instalar e desinstalar devolve o mesmo conteúdo JSON e o mesmo `command` byte a byte; um `refreshInterval` alterado no meio é mantido; sem anterior, campos acrescentados depois saem junto com a chave; uma segunda desinstalação limpa as sobras de uma interrompida; comando trocado por fora gera o aviso; num arquivo copiado ou compartilhado por link, o outro perfil mantém o registro e há aviso sem caminhos | unitário `test_claude_install.py` |
+| CA3 | Reconhecimento: comandos com aspas, espaços, várias linhas, comentário no fim e só comentário fazem a ida e volta; `2>/dev/null` acrescentado, `algo \|` na frente, um estágio `\| (cat)` depois, `<ANTERIOR>` vazio, com outra chamada do METREO ou com sintaxe incompleta e o comando do METREO dentro de outro são estranhos, e `uninstall` não altera o arquivo; `install` recusa anterior com erro de sintaxe numa linha posterior; um `<ANTERIOR>` editado e válido continua reconhecido; instalar duas vezes não aninha | unitário `test_claude_install.py` |
+| CA4 | Um perfil por vez: cada regra de "Um perfil por vez", inclusive `CLAUDE_CONFIG_DIR` vazia, relativa, com `/` final e por link; `XDG_STATE_HOME` ausente, relativa e alterada numa reinstalação; troca de perfil sem `uninstall` não mostra a captura antiga; uma captura em andamento não recria o arquivo apagado; e três casos: (a) perfil copiado de um instalado, no mesmo estado, é recusado; (b) o mesmo com outro `XDG_STATE_HOME` instala sem apagar o registro do original; (c) com o registro apontando para um perfil liberado, `install` num perfil que já tem o comando substitui o registro e ele volta a capturar | unitário `test_claude_install.py` |
+| CA5 | Permissões, link simbólico, formatação, `fsync` e escrita atômica seguem as regras; falha injetada antes da troca deixa o original intacto e sem temporário; sobra com o prefixo é removida; cada trava ocupada por mais de 5 s causa recusa sem nenhuma escrita; dois `install` com `XDG_STATE_HOME` diferentes no mesmo perfil se excluem; os arquivos de trava permanecem | unitário `test_claude_install.py` |
+| CA6 | Com um segredo sintético no comando anterior e em `env`, ele não aparece em nenhum arquivo sob o estado do METREO, nas saídas de `install` e `uninstall` (sucesso, recusas e erros), nos argumentos do processo do METREO nem nos de qualquer subprocesso que ele inicie | unitário e subprocesso `test_claude_install.py` |
 | CA7 | O comando instalado, executado por `/bin/sh -c`, entrega ao anterior os mesmos bytes (inclusive NUL, não UTF-8, quebras finais e 1 MB) e `COLUMNS`, e devolve a saída e o código dele, inclusive: anterior que não lê, `yes \| head -n1` sem erro, caminho do Python com espaço e apóstrofo, e um diretório atual com um pacote `metreo/` falso; só a saída do anterior chega a stdout e stderr | subprocesso `tests/test_claude_statusline.py` |
-| CA8 | Entrada íntegra em falhas: Python inexistente, pacote não importável, saída sem ler, leitura parcial seguida de morte, morte por `SIGKILL`, `tee` inexistente ou sem `-p`, stdin que não é JSON, estado sem permissão de escrita e outro diretório de configuração; o anterior recebe todos os bytes. Sem anterior, saída vazia e código 0 | subprocesso `test_claude_statusline.py` |
+| CA8 | Entrada íntegra em falhas: Python inexistente, pacote não importável, saída sem ler, leitura parcial seguida de morte, morte por `SIGKILL`, `tee` inexistente ou sem `-p` (o teste troca o caminho no comando gerado), stdin vazio (não altera a captura), stdin que não é JSON, estado sem permissão de escrita e outro diretório de configuração; o anterior recebe todos os bytes. Sem anterior, saída vazia e código 0 | subprocesso `test_claude_statusline.py` |
 | CA9 | Entrada íntegra em timeouts: com o METREO travado sem ler e depois de ler, com stdin pequeno e de 1 MB, o anterior recebe todos os bytes e o comando termina em menos de 3 s (limite de 1 s mais folga para o CI); com a trava ocupada além de 200 ms, a captura é descartada e a entrada chega inteira | subprocesso `test_claude_statusline.py` |
 | CA10 | Cada linha de "Avaliação do stdin" e a ordem entre elas, inclusive `rate_limits` `null` e `[]`, chave renomeada, `spend_limit` com `null` sem afetar as janelas, os caminhos dos achados, execução atrasada e a linha sem `rate_limits` sem `session_id` | unitário `tests/test_claude_collector.py` |
 | CA11 | Cada regra de "Leitura nova", inclusive primeira vez depois de instalar, duração maior, igual e menor, valores alterados com a mesma duração e a 33ª sessão | unitário `test_claude_collector.py` |
@@ -217,7 +234,7 @@ nenhuma (Interface: não)
 - `src/metreo/interfaces/cli/claude.py` (novo): disco, orquestração e leitura da cópia do stdin.
 - `src/metreo/interfaces/cli/main.py`: subcomandos `claude install|uninstall|statusline`.
 - `src/metreo/core/staleness.py`: atualizar o comentário (180 s validado para o Claude Code).
-- `README.md`: instalar, desinstalar, o limite de um perfil e como restaurar o comando à mão.
+- `README.md`: instalar, desinstalar, o limite de um perfil, o que a desinstalação remove, os comandos anteriores não suportados e como restaurar o comando à mão.
 - `tests/test_claude_{collector,install,statusline,state}.py` (novos).
 
 **Dados:** o diretório de estado é `$XDG_STATE_HOME/metreo/` (sem a variável, ou se for caminho relativo, `~/.local/state/metreo/`). Em `claude_code/`: `capture.json` e `install.json`, ambos com `version: 1`, e os arquivos de trava.
@@ -226,7 +243,7 @@ nenhuma (Interface: não)
 - `apply_capture(state?, raw_stdin, config_dir, started_at, now) -> state?` (ausente = nada muda).
 - `build_result(state?, harness_present, now, generation) -> CollectionResult`; leitura impossível ou corrompida é informada por quem lê.
 - `render_command(python, config_dir, state_dir, previous?) -> str` e `parse_command(command)`: devolvem o texto e os campos reconhecidos.
-- `plan_install(settings?, python, config_dir, state_dir)` e `plan_uninstall(settings?)`: devolvem o novo conteúdo ou a recusa.
+- `plan_install(settings?, python, config_dir, state_dir, is_complete_command)` e `plan_uninstall(settings?, is_complete_command)`: devolvem o novo conteúdo ou a recusa. `is_complete_command` é fornecida pela CLI, que roda `/bin/sh -n`; os módulos de `collectors` continuam sem subprocesso.
 
 **Decisões:**
 - Encadear o comando anterior, trocando só `command` (recomendação da triagem). Alternativa descartada: substituir a statusline.
@@ -234,6 +251,7 @@ nenhuma (Interface: não)
 - O `tee` do sistema leva a entrada ao comando anterior, e o METREO só recebe uma cópia, para nenhuma falha dele afetar a entrada. Alternativa descartada: o METREO repassar o stdin com `|| cat`, que perde a entrada se ele travar ou morrer depois de ler.
 - O comando anterior espera a captura, com limite rígido de 1 s. Alternativa descartada: capturar num processo em segundo plano, que acrescenta processos soltos e testes dependentes de espera.
 - Um perfil por vez, a pedido do usuário. Alternativa descartada: registro e captura por perfil.
+- Conferir o `<ANTERIOR>` com `/bin/sh -n` por stdin, na instalação e no reconhecimento. Alternativa descartada: analisar a sintaxe no próprio METREO.
 - `-I` em vez de `-P`, para `PYTHONPATH`, diretório atual e pacotes do usuário não substituírem o METREO. Alternativa descartada: `-P`.
 - Só uma resposta nova numa sessão já conhecida renova o horário. Alternativas descartadas: aceitar a primeira leitura de uma sessão (mostraria valor parado como atual) e usar o horário de toda execução.
 - Instalar só nas configurações de usuário (recomendação da triagem), respeitando `CLAUDE_CONFIG_DIR`. Alternativa descartada: instalar por projeto.
@@ -246,7 +264,7 @@ nenhuma (Interface: não)
 
 **Fontes da documentação:**
 - Claude Code (instalado: 2.1.337) — Context7 `/websites/code_claude` (páginas `statusline`, `settings-reference`, `env-vars`, `hooks`); versão não confirmada. A página `statusline` diz que `command` roda num shell; `sh -c` no Linux é afirmado na de `hooks`, não na de `statusline`.
-- Formato do pipe: testado em `/bin/sh` (dash) e `bash`, com `tee` e `timeout` do uutils coreutils 0.10.0, nesta máquina em 2026-12-07, com um substituto no lugar do METREO. GNU coreutils (o do CI) não foi testado; CA7 a CA9 o cobrem.
+- Formato do pipe: testado em `/bin/sh` (dash) e `bash`, com `tee` e `timeout` do uutils coreutils 0.10.0, nesta máquina em 2026-12-07, com um substituto no lugar do METREO. A revisão independente repetiu os testes também com o GNU coreutils 9.7 desta máquina; a versão do CI não foi testada, e CA7 a CA9 a cobrem. `sh -n` por stdin e `flock` em diretório foram testados com o `dash` desta máquina.
 - Python 3.14, só biblioteca padrão (`fcntl`, `os`, `tempfile`) — não verificada.
 
 **ADR:** nenhum. Segue os ADRs 0001 a 0003; a proibição de segredos do ADR 0002 é mantida sem exceção.
@@ -260,7 +278,10 @@ nenhum
 ## Riscos e dúvidas
 - Um comando de várias linhas numa sessão real do Claude Code e o cancelamento não foram verificados (CA17). O comando anterior passa a rodar num subshell: não se sabe se o Claude Code encerra o grupo de processos ou só o shell; no segundo caso, um comando anterior demorado continuaria até terminar.
 - Cada execução da statusline passa a esperar o METREO: normalmente o tempo de iniciar o Python e gravar, no máximo 1 s. Numa máquina muito lenta, o limite descartaria todas as capturas, sem aviso.
-- A garantia da entrada não cobre o encerramento do próprio shell ou do `tee` pelo sistema ou pelo Claude Code.
+- As exceções à garantia da entrada estão em "Formato do comando instalado". Não se sabe qual shell o Claude Code usa; a do processo em segundo plano só vale se for `bash`.
+- Envolver em parênteses muda dois comportamentos que `sh -n` não detecta: no `dash`, um `alias` definido no próprio comando anterior deixa de valer; no `bash`, `shopt -s extglob` seguido de um padrão extglob vira erro de sintaxe.
+- Sintaxe exclusiva do `bash` que o `dash` não aceita, como `<(...)`, é recusada na instalação.
+- Um cancelamento no meio da entrada pode deixar o METREO com uma cópia truncada, registrada como `invalid_response` até a próxima leitura nova.
 - Uma janela inválida sai sem valor: se não houve coleta entre a última leitura válida e a inválida, o valor fica só no `capture.json`, porque o contrato da #4 não aceita métrica `unavailable` com valor.
 - Se o Python, o ambiente virtual ou o pacote sumirem (inclusive uma instalação editável numa branch sem o subcomando, ou numa worktree removida), a statusline anterior continua, mas a captura para sem aviso; o dado aparece como `stale`. Sem `/usr/bin/timeout`, o mesmo acontece.
 - Remover o METREO sem `uninstall` deixa o trecho dele no comando, inofensivo e removível à mão.
@@ -277,3 +298,4 @@ nenhum
 - 2026-12-07: criação.
 - 2026-12-07: ajuste após revisão independente. O comando anterior deixa de ser copiado e passa a ficar no próprio `settings.json`, encadeado por pipe; um perfil por vez; reconhecimento exato do comando; regras de leitura nova, ciclos, valores inválidos, drift, travas, arquivos corrompidos e operações interrompidas; CAs renumerados.
 - 2026-12-07: ajuste após a segunda revisão independente. O `tee` passa a entregar a entrada ao comando anterior, com limite de 1 s para o METREO; captura vinculada ao perfil; comparação de caminhos, execução atrasada, aviso na desinstalação, `fsync`, temporários e riscos; novo CA9 (timeouts) e CA9 a CA16 renumerados para CA10 a CA17.
+- 2026-12-07: ajuste após a terceira revisão independente (encadeamento e perfil). Comando anterior conferido por `sh -n`; ordem das verificações de perfil e remoção só do próprio registro; ordem e prazo das travas; stdin vazio; avisos, exceções à garantia e riscos. O desenho com `tee` não muda.
