@@ -26,7 +26,7 @@ metreo claude uninstall   # devolve a statusLine anterior
 
 Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, `~/.claude`); configurações de projeto e gerenciadas ficam intocadas. O arquivo é regravado como JSON com 2 espaços. A captura fica em `$XDG_STATE_HOME/metreo/claude_code/` (sem a variável, `~/.local/state/metreo/claude_code/`).
 
-Depois de instalar, a primeira leitura chega só na segunda execução que traga uma resposta nova da API na mesma sessão. Uma sessão aberta e parada aparece como antiga depois de 180 s.
+**Primeira leitura:** logo depois de instalar, não há valor nenhum. A primeira execução da statusline vista em cada sessão do Claude Code só registra o ponto de partida, mesmo que já traga os limites, porque eles podem ser antigos. A leitura é gravada numa execução seguinte da mesma sessão, quando há uma nova resposta da API: basta enviar mais uma mensagem e esperar a resposta. Uma sessão aberta e parada aparece como antiga depois de 180 s.
 
 **Limites:**
 - Um perfil do Claude Code por vez. Para trocar de perfil, rode `uninstall` no atual.
