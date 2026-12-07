@@ -25,8 +25,9 @@ class StalenessPolicy:
             raise SnapshotContractError("o campo 'max_age' deve ser positivo")
 
 
-# 180 s é um valor PROVISÓRIO, herdado da captura do Claude Code na baseline. A spec de
-# cada coletor (#5 a #8) valida ou troca o seu. Para sobrepor um sem afetar os outros:
+# 180 s vem da captura do Claude Code na baseline e foi mantido para ele na SPEC-5: só uma
+# resposta nova renova o horário, então uma sessão parada fica antiga. Para os demais o valor
+# é PROVISÓRIO, até a spec de cada coletor (#6 a #8). Para sobrepor um sem afetar os outros:
 # `{**DEFAULT_POLICIES, Harness.CODEX_CLI: StalenessPolicy(...)}`.
 DEFAULT_POLICIES: Mapping[Harness, StalenessPolicy] = MappingProxyType(
     {
