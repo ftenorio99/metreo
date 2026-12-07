@@ -178,18 +178,21 @@ def test_last_success_is_latest_observation_not_read_time() -> None:
     yesterday = T0 - timedelta(days=1)
     old = apply(result(metrics=(metric(observed_at=yesterday),)))
     assert old.last_success_at == yesterday
-    partial = merge_snapshot(
-        old,
+
+
+def test_last_success_ignores_preserved_series() -> None:
+    """CA13: numa listagem incompleta, só contam os valores recebidos."""
+    first = apply(
         result(
-            seconds=1,
             metrics=(
-                metric(observed_at=at(-10)),
-                metric(identity=weekly(), observed_at=at(-5)),
-            ),
-        ),
-        at(2),
+                metric(observed_at=at(-100)),
+                metric(identity=weekly(), observed_at=at(-1)),
+            )
+        )
     )
-    assert partial.last_success_at == at(-5)
+    merged = merge_snapshot(first, result(seconds=1, metrics=(metric(observed_at=at(-50)),)), at(2))
+    assert merged.metrics[1].observed_at == at(-1)
+    assert merged.last_success_at == at(-50)
 
 
 @pytest.mark.parametrize(
@@ -231,35 +234,50 @@ def test_oscillating_reset() -> None:
     assert reset_case(RESET, RESET + 30 * second, kind=WindowKind.ROLLING) == RESET + 30 * second
 
 
+def assert_discarded(snapshot, item) -> None:
+    """Com `now` anterior a `status_at`, a regra de ordem não descarta: só a `generation`."""
+    for now in (at(1), at(20)):
+        assert merge_snapshot(snapshot, item, now) is snapshot
+
+
+def started_before_deactivation(status):
+    return failed(5) if status is FAILED else result(seconds=5)
+
+
 @pytest.mark.parametrize("old_status", [OK, FAILED])
 def test_collection_started_before_deactivation_never_reactivates(old_status) -> None:
     """CA25: o resultado antigo leva a `generation` lida antes da desativação."""
-    started_before = failed(5) if old_status is FAILED else result(seconds=5)
+    started_before = started_before_deactivation(old_status)
     first = apply(result())
 
     # Sem reabilitar e reabilitando durante a coleta (reabilitar não muda o snapshot).
     disabled = merge_snapshot(first, result(DISABLED, 10), at(10))
-    assert merge_snapshot(disabled, started_before, at(20)) is disabled
+    assert_discarded(disabled, started_before)
 
     # Depois de uma coleta nova já aplicada.
     fresh = merge_snapshot(disabled, result(seconds=12, generation=1), at(13))
     assert fresh.status is OK
-    assert merge_snapshot(fresh, started_before, at(20)) is fresh
+    assert_discarded(fresh, started_before)
 
     # Após desativar duas vezes: a coleta iniciada entre as duas também é descartada.
     twice = merge_snapshot(disabled, result(DISABLED, 15), at(15))
-    assert merge_snapshot(twice, result(seconds=12, generation=1), at(20)) is twice
-    assert merge_snapshot(twice, started_before, at(20)) is twice
-
-    # Com o relógio atrasado em relação a `status_at`.
-    assert merge_snapshot(disabled, started_before, at(1)) is disabled
+    assert twice.generation == 2
+    assert_discarded(twice, result(seconds=12, generation=1))
+    assert_discarded(twice, started_before)
 
 
-def test_deactivation_without_previous_snapshot() -> None:
+@pytest.mark.parametrize("old_status", [OK, FAILED])
+def test_deactivation_without_previous_snapshot(old_status) -> None:
     """CA25."""
     disabled = merge_snapshot(None, result(DISABLED, 10), at(10))
     assert disabled.generation == 1
-    assert merge_snapshot(disabled, result(seconds=5), at(20)) is disabled
+    assert_discarded(disabled, started_before_deactivation(old_status))
+
+
+@pytest.mark.parametrize("status", [OK, WAITING, ABSENT])
+def test_first_snapshot_adopts_result_generation(status) -> None:
+    """CA12."""
+    assert merge_snapshot(None, result(status, generation=3), at(1)).generation == 3
 
 
 def test_disabled_is_always_applied_and_new_collection_follows() -> None:

@@ -131,15 +131,27 @@ def mutate(path, value=None, *, delete=False, build=full_snapshot):
         mutate(["status_at"], "2026-12-07T15:00:00Z"),
         mutate(["status_at"], "2026-13-07T15:00:00.000000Z"),
         mutate(["metrics", 0, "remaining_percent"], 101),
-        # CA27: invariantes do snapshot também valem na leitura
+        # CA27: cada caso viola só a regra testada
         mutate(["failure_reason"], "timeout"),
-        mutate(["status"], "disabled"),
+        mutate(["failure_reason"], None, build=broken_snapshot),
+        mutate(["generation"], 0, build=disabled_snapshot),
         mutate(["status"], "absent"),
         mutate(["last_attempt_at"], None),
         mutate(["generation"], -1),
         mutate(["metrics", 1], to_dict(full_snapshot())["metrics"][0]),
         mutate(["metrics", 0, "source"], "agy_usage"),
-        mutate(["status"], "ok", build=broken_snapshot),
+        mutate(
+            ["drift_findings"],
+            [
+                {
+                    "path": [],
+                    "category": "missing",
+                    "expected": ["string"],
+                    "found": None,
+                    "count": 1,
+                }
+            ],
+        ),
         mutate(["drift_findings", 0, "count"], 0, build=broken_snapshot),
         mutate(["drift_findings", 0, "path"], ["com espaço"], build=broken_snapshot),
     ],
