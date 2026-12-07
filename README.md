@@ -15,6 +15,31 @@ Fundação do marco M1 em construção (Python 3.14 + `uv`, fronteira lógica en
   - [ADR 0001 — Stack Python 3.14, uv e fronteira de 4 camadas](docs/adr/0001-stack-python-ubuntu-gnome.md)
   - [ADR 0002 — Coordenação de estado compartilhado em disco local](docs/adr/0002-coordenacao-estado-compartilhado-local.md)
 
+## Captura do Claude Code
+
+O METREO lê a franquia de 5 horas e de 7 dias do JSON que o Claude Code entrega à `statusLine`. Funciona sem a Fábrica Next e preserva a statusline que você já tem. Contrato completo na [SPEC-5](specs/SPEC-5.md).
+
+```bash
+metreo claude install     # passa a entrada da statusLine pelo METREO
+metreo claude uninstall   # devolve a statusLine anterior
+```
+
+Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, `~/.claude`); configurações de projeto e gerenciadas ficam intocadas. O arquivo é regravado como JSON com 2 espaços. A captura fica em `$XDG_STATE_HOME/metreo/claude_code/` (sem a variável, `~/.local/state/metreo/claude_code/`).
+
+Depois de instalar, a primeira leitura chega só na segunda execução que traga uma resposta nova da API na mesma sessão. Uma sessão aberta e parada aparece como antiga depois de 180 s.
+
+**Limites:**
+- Um perfil do Claude Code por vez. Para trocar de perfil, rode `uninstall` no atual.
+- `pip install --user` não é suportado, porque o comando instalado roda o Python com `-I`.
+- Uma `statusLine` de projeto ou `allowManagedHooksOnly` impedem a captura sem aviso.
+- Se o Python ou o pacote sumirem, a statusline anterior continua, mas a captura para.
+
+**Comandos anteriores não suportados** (a instalação recusa, sem alterar nada): com erro de sintaxe, com sintaxe exclusiva do `bash` (como `<(...)`), com `<<` ou terminados em `\`. O comando passa a rodar entre parênteses: no `dash`, um `alias` definido nele deixa de valer; no `bash`, `shopt -s extglob` seguido de um padrão extglob vira erro.
+
+**O que a desinstalação remove:** o trecho do METREO no comando, o registro e a captura. Se não havia statusline antes, a chave `statusLine` sai inteira, inclusive campos que você tenha acrescentado nela.
+
+**Restaurar à mão:** o seu comando anterior não é copiado para lugar nenhum; ele continua no próprio `statusLine.command`, entre a linha com `:` e o `)` final. Devolva esse trecho como valor de `command`. Se o comando instalado não tiver essas linhas, não havia comando anterior: apague a chave `statusLine`.
+
 ## Estrutura inicial
 
 ```text
