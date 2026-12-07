@@ -9,10 +9,12 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from metreo.collectors import claude_code
 from metreo.collectors.claude_settings import parse_command, render_command
 from metreo.interfaces.cli import claude
 
@@ -515,6 +517,34 @@ def test_released_registry_is_replaced_even_with_command_present(sandbox) -> Non
     sandbox.install()
     assert sandbox.settings_path.read_bytes() == before
     assert json.loads(sandbox.registry.read_text())["config_dir"] == str(sandbox.config)
+
+
+def capture_now(sandbox, data: bytes) -> None:
+    claude._capture(data, str(sandbox.config), sandbox.state, datetime.now(UTC))
+
+
+def test_statusline_only_writes_for_the_registered_profile(sandbox) -> None:
+    sandbox.install()
+    sandbox.registry.write_text(
+        json.dumps({"version": 1, "config_dir": str(sandbox.root / "outro")})
+    )
+    capture_now(sandbox, b"nada")
+    assert not sandbox.capture.exists()
+
+
+def test_capture_from_another_profile_is_treated_as_empty(sandbox) -> None:
+    sandbox.install()
+    moment = datetime.now(UTC)
+    other = claude_code.CaptureState(
+        str(sandbox.root / "outro"),
+        {"five_hour": claude_code.WindowState(40.0, None, moment)},
+        sessions=(claude_code.SessionState("resumo", moment, 1),),
+    )
+    sandbox.capture.write_bytes(claude_code.dump_state(other))
+    capture_now(sandbox, b"nada")
+    stored = claude_code.parse_state(sandbox.capture.read_bytes())
+    assert stored.config_dir == str(sandbox.config)
+    assert (stored.windows, stored.sessions) == ({}, ())
 
 
 # CA5
