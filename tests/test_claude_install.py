@@ -731,3 +731,32 @@ def test_installed_metreo_arguments_do_not_carry_the_previous_command(sandbox) -
     subprocess.run(["/bin/sh", "-c", command], input=b"{}", capture_output=True, check=True)
     assert "statusline" in record.read_text()
     assert SECRET not in record.read_text()
+
+
+@pytest.mark.parametrize("mode", [0o400, 0o640, 0o644])
+def test_temporary_stays_private_until_the_swap(sandbox, monkeypatch, mode) -> None:
+    sandbox.write_settings({"env": {"TOKEN": "x"}})
+    sandbox.settings_path.chmod(mode)
+    seen = []
+    real_fsync = os.fsync
+    real_check = claude._SettingsFile.check_unchanged
+
+    def temporary_modes() -> list[int]:
+        return [stat.S_IMODE(p.stat().st_mode) for p in sandbox.config.glob(".metreo-tmp-*")]
+
+    def fsync(descriptor: int) -> None:
+        seen.append(temporary_modes())
+        real_fsync(descriptor)
+
+    def check_unchanged(self) -> None:
+        seen.append(temporary_modes())
+        real_check(self)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(claude._SettingsFile, "check_unchanged", check_unchanged)
+
+    assert claude.install() == 0
+
+    # Os dois primeiros registros com temporário no perfil: dados gravados e conferência.
+    assert [modes for modes in seen if modes][:2] == [[0o600], [0o600]]
+    assert stat.S_IMODE(sandbox.settings_path.stat().st_mode) == mode

@@ -45,17 +45,22 @@ def write_atomic(
 ) -> None:
     """Grava por temporário no mesmo diretório, com `fsync`, e renomeia sobre `path`.
 
+    O temporário fica `0o600` enquanto é escrito, pois uma sobra pode conter segredos;
+    `mode` só é aplicado logo antes de renomear.
     `before_replace` roda com o temporário já gravado; se levantar, `path` fica intacto.
     """
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=TEMP_PREFIX)
     try:
         with os.fdopen(descriptor, "wb") as handle:
-            os.fchmod(handle.fileno(), mode)
+            os.fchmod(handle.fileno(), 0o600)  # a `umask` pode ter restringido mais
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        if before_replace is not None:
-            before_replace()
+            if before_replace is not None:
+                before_replace()
+            if mode != 0o600:
+                os.fchmod(handle.fileno(), mode)
+                os.fsync(handle.fileno())
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
