@@ -7,66 +7,165 @@
 O item 2 do fatiamento (`docs/prd.md`, M1) define o contrato que os coletores (#5 a #8) produzem e que a persistência (#9) e as interfaces (#10 a #12) consomem. A fundação (#3) criou `metreo.core`, ainda vazio, como camada de contratos neutros ([ADR 0001](../docs/adr/0001-stack-python-ubuntu-gnome.md)).
 
 ## Objetivo
-`metreo.core` passa a oferecer um modelo de snapshot validado e serializável que nunca converte ausência ou erro em `0%` nem descarta a última leitura válida numa falha.
+`metreo.core` passa a oferecer um modelo de snapshot validado e serializável que nunca converte ausência ou erro em `0%` nem troca um valor válido por "nada".
 
 ## Comportamento esperado
 
 ### Identidade da franquia
-- **Série:** `harness`, `account` (ou ausente), `limit_group` e `window`. É a chave que liga leituras da mesma franquia.
-- **Ciclo:** a série mais `resets_at` (ou ausente).
-- Conta ausente é diferente de qualquer conta nomeada.
+| Campo | Obrigatório | Regra |
+|---|---|---|
+| `harness` | sim | `claude_code`, `codex_cli`, `antigravity`, `opencode_go` |
+| `account` | não | `[A-Za-z0-9_.@+-]{1,128}`; vazio é rejeitado |
+| `limit_group` | sim | `[A-Za-z0-9_.-]{1,64}`; fonte sem grupo usa `default` |
+| `window` | sim | duração canônica ou `rolling`, `weekly`, `monthly`, `unknown` |
+| `window_kind` | sim | `fixed`, `rolling`, `unknown` |
+| `window_duration` | depende | segundos inteiros, positivos; obrigatória e igual à de `window` quando este é uma duração |
+| `resets_at` | não | data com fuso, normalizada para UTC e truncada para segundos |
+
+- **Duração canônica:** `<n>m`, `<n>h` ou `<n>d`, com `n` inteiro positivo na maior unidade exata (`5h`, `7d`, `1d`; `300m`, `10080m` e `24h` são rejeitados).
+- **Série:** `harness`, `account` (ou ausente), `limit_group` e `window`. Liga as leituras da mesma franquia. Conta ausente é diferente de qualquer conta nomeada.
+- **Ciclo:** só existe em janela `fixed` com `resets_at`: a série mais `resets_at`. Nas demais, `cycle_key` é ausente, porque a renovação móvel ou de tipo desconhecido não delimita um ciclo.
+- `account` só recebe identificador de conta fornecido pela fonte, nunca token ou credencial.
 
 ### Atributos de cada métrica
 | Atributo | Valores | Origem |
 |---|---|---|
-| atualidade | `current`, `stale` | calculada na leitura |
+| atualidade | `current`, `stale`, ou nenhuma quando não há valor | calculada na leitura |
 | disponibilidade | `available`, `waiting`, `unavailable` | registrada |
 | precisão | `native`, `estimated` | registrada |
 | completude | `complete`, `partial`, `unknown` | registrada |
-| procedência | identificador do coletor | registrada |
+| procedência | `claude_statusline`, `codex_app_server`, `agy_usage`, `opencode_go_api`, compatível com o harness | registrada |
 | bloqueio | `free`, `blocked`, `unknown` (inclui não aplicável) | registrada, nunca inferida |
 
-- `available` exige `remaining_percent`; `waiting` não tem valor; `unavailable` pode ter o último valor válido ou nenhum.
-- `remaining_percent` é um número finito de 0 a 100, inclusive.
-- `0%` com bloqueio não informado continua `unknown`.
+- `remaining_percent` é um número finito de 0 a 100, inclusive. Booleano não é número.
+- `available` exige valor; `waiting` não tem valor; `unavailable` pode ter o último valor válido ou nenhum.
+- `observed_at` existe se, e só se, há valor. É o instante em que a **fonte produziu** o dado (na statusline do Claude, o da captura, não o da leitura do arquivo).
+- Precisão, completude, procedência e bloqueio são obrigatórios também sem valor.
 
-### Estado do coletor
-| Estado | Significado | `last_attempt_at` | Métricas anteriores |
+### Resultado de uma coleta
+`CollectionResult` é a entrada da combinação. `attempted_at` é o **início** da tentativa; em `disabled`, o instante em que a desativação foi observada.
+
+| Estado | Significado | Métricas no resultado | Motivo |
 |---|---|---|---|
-| `ok` | coleta concluída | atualiza | substituídas (ver combinação) |
-| `waiting` | ainda sem leitura (ex.: Claude sem sessão) | atualiza | mantidas |
-| `failed` | falha de coleta, com motivo | atualiza | mantidas, `unavailable` |
-| `absent` | harness não instalado | atualiza | mantidas, `unavailable` |
-| `disabled` | desabilitado pelo usuário (não houve tentativa) | não muda | mantidas, `unavailable` |
+| `ok` | coleta concluída | pelo menos uma com valor | proibido |
+| `waiting` | ainda sem leitura (ex.: Claude sem sessão) | proibidas | proibido |
+| `failed` | falha de coleta | proibidas | obrigatório |
+| `absent` | harness não instalado | proibidas | proibido |
+| `disabled` | desabilitado pelo usuário | proibidas | proibido |
+
+- Em `ok`, cada métrica é `available` com valor, ou `waiting`/`unavailable` sem valor. `unavailable` com valor só nasce da combinação.
+- Uma resposta sem nenhum valor não é `ok`: o coletor usa `waiting` ou `failed` (`invalid_response`).
+- `complete_listing` é falso por padrão. Só pode ser verdadeiro quando a resposta da fonte enumera todos os limites da conta; cada spec de coletor justifica quando isso vale.
+- Um valor fora do contrato (ex.: 101%) faz a coleta inteira virar `failed` com `invalid_response`, não `schema_drift`.
 
 ### Combinação com a leitura anterior
-- Em qualquer estado diferente de `ok`, valor, bloqueio, precisão, completude e `observed_at` das métricas anteriores e o `last_success_at` não mudam.
-- Em `ok` com listagem completa, as métricas novas substituem as anteriores; séries que sumiram saem do snapshot (o histórico é da #9).
-- Em `ok` com listagem incompleta, as séries que não vieram são mantidas como `unavailable`.
-- Um resultado com `attempted_at` anterior ao `last_attempt_at` guardado é ignorado; com horário igual, é aplicado.
-- Sair de `failed` limpa o motivo da falha.
+`merge_snapshot(previous, result, now)` aplica, nesta ordem:
+
+1. `result.harness` diferente de `previous.harness` é rejeitado.
+2. **Ordem:** o resultado é ignorado quando `attempted_at < previous.status_at <= now`. Com horário igual, é aplicado. Se `previous.status_at > now` (o relógio esteve adiantado), o resultado é aplicado.
+3. `status`, `status_at` (= `attempted_at`) e `failure_reason` passam a ser os do resultado.
+4. `last_attempt_at` passa a ser `attempted_at`, exceto em `disabled`, que o mantém.
+5. As métricas seguem a tabela abaixo.
+
+| Situação | Métricas e `last_success_at` |
+|---|---|
+| `ok`, série que veio com valor | substituída |
+| `ok`, série que veio sem valor e já tinha valor | mantém identidade, valor, `observed_at`, precisão, completude, procedência e bloqueio; vira `unavailable` |
+| `ok`, série sem valor antes e agora | substituída |
+| `ok` com `complete_listing`, série que não veio | sai do snapshot (o histórico é da #9) |
+| `ok` sem `complete_listing`, série que não veio | mantida como `unavailable` |
+| `ok` | `last_success_at` = maior `observed_at` entre os valores recebidos nesse resultado |
+| `waiting` | métricas e `last_success_at` sem mudança |
+| `failed`, `absent`, `disabled` | métricas mantidas como `unavailable`; o resto e `last_success_at` sem mudança |
+
+- Sem leitura anterior, nada é mantido: `last_success_at` fica ausente fora de `ok`, e `last_attempt_at` fica ausente em `disabled`.
+- Como `disabled` atualiza `status_at`, uma coleta iniciada antes da desativação e concluída depois é ignorada.
+- **Renovação oscilante:** em janela `fixed`, se o `resets_at` novo difere do guardado em até 60 s, inclusive, o guardado é mantido. Acima disso, vale o novo.
 
 ### Obsolescência
-Uma leitura é `stale` quando qualquer condição vale, e `current` nos demais casos:
-1. `resets_at` conhecido e `now >= resets_at` (o instante da renovação já conta);
-2. o coletor tem idade máxima e `now - observed_at > idade máxima` (exatamente o limite ainda é atual);
+Uma métrica sem valor não tem atualidade. Com valor, é `stale` quando qualquer condição vale, e `current` nos demais casos:
+1. `resets_at` conhecido e `now >= resets_at` (o instante da renovação já conta), em qualquer tipo de janela;
+2. `now - observed_at > idade máxima` (exatamente o limite ainda é atual);
 3. `observed_at > now` (relógio inconsistente).
 
-| Coletor | Idade máxima |
+| Coletor | Idade máxima provisória |
 |---|---|
 | Claude Code | 180 s |
-| Codex CLI, Antigravity, OpenCode Go | sem prazo por idade até as issues deles definirem |
+| Codex CLI | 180 s |
+| Antigravity | 180 s |
+| OpenCode Go | 180 s |
+
+- Todo coletor tem idade máxima positiva; zero, negativa ou ausente é rejeitada.
+- Os 180 s são **provisórios**: a origem é a captura do Claude na baseline (`MET-P02` §2.2, `MET-P03` §4.5), e a spec de cada coletor (#5 a #8) valida ou troca o valor.
+- A política é configurável por coletor: `evaluate_freshness` recebe a política, e os padrões de um coletor podem ser sobrepostos sem afetar os outros. Um arquivo de configuração para o usuário não faz parte desta issue.
 
 ### Schema drift
-Cada coletor declara o formato esperado da fonte, e o verificador compara uma resposta com ele.
+Cada coletor declara o formato esperado da fonte com quatro tipos de nó:
 
-| Situação | Resultado |
+| Nó | Aceita |
 |---|---|
-| campo obrigatório ausente, tipo errado (booleano não é número) ou `null` não permitido | quebra: o coletor registra `failed` com motivo `schema_drift` |
-| campo desconhecido | aviso: a coleta segue |
-| campo opcional ausente | nada |
+| `Obj` | objeto com campos declarados, cada um obrigatório ou opcional; nomes em `[A-Za-z0-9_.-]{1,64}` |
+| `ListOf` | lista de um nó; vazia é válida |
+| `MapOf` | objeto de chaves dinâmicas com valores de um nó; vazio é válido |
+| `Scalar` | um ou mais de `string`, `integer`, `number`, `boolean` |
 
-Os achados trazem caminho, categoria e tipos, nunca valores. Chaves dinâmicas de mapas aparecem como `*`; o nome de um campo desconhecido só aparece se casar com `[A-Za-z0-9_.-]{1,64}`, senão vira `?`.
+Qualquer nó pode permitir `null`. `integer` não aceita booleano nem decimal; `number` aceita inteiro ou decimal finito; NaN e infinito são tipo errado.
+
+| Situação (inclusive na raiz) | Categoria | Efeito |
+|---|---|---|
+| campo obrigatório ausente | `missing` | quebra |
+| tipo errado | `wrong_type` | quebra |
+| `null` não permitido | `null_not_allowed` | quebra |
+| campos não declarados num `Obj` | `unknown_fields` (um achado por objeto, com a contagem) | aviso |
+| campo opcional ausente | — | nada |
+
+- `DriftFinding(path, category, expected, found, count)`. `path` é uma tupla de segmentos: nomes declarados, `*` para chave de mapa e `[]` para item de lista. `expected` e `found` são nomes de tipo de uma lista fechada.
+- Nenhum achado contém valor, chave de mapa ou **nome de campo desconhecido**.
+- Com quebra, o coletor registra `failed` com `schema_drift` e leva os achados no resultado. Sem quebra, segue com `ok` e leva os avisos.
+- O resultado tem `drift_findings`, guardado no snapshot para a CLI e a TUI sinalizarem. `ok` e `failed` por `schema_drift` substituem a lista (vazia limpa); os demais estados a mantêm. Quebra em `ok`, ou achados em outro estado ou motivo, são rejeitados.
+
+### Erros do contrato
+Toda entrada inválida, na construção dos objetos, na combinação ou na desserialização, levanta `SnapshotContractError`. A mensagem cita só nomes de campos do próprio contrato. O traceback formatado inteiro, com exceções encadeadas, não contém valor nem nome de chave recebidos.
+
+### Forma serializada
+- Dicionário compatível com JSON, com `schema_version` no topo. Todas as chaves estão sempre presentes; ausente é `null`.
+- Datas em ISO 8601 UTC (`2026-12-07T15:00:00Z`); durações em segundos inteiros (`window_duration_seconds`).
+- `from_dict` exige `schema_version` 1 e rejeita campo extra ou ausente.
+- Depois do merge desta issue, **qualquer** mudança na forma serializada sobe `schema_version`.
+
+```json
+{
+  "schema_version": 1,
+  "harness": "claude_code",
+  "status": "ok",
+  "status_at": "2026-12-07T15:00:00Z",
+  "last_attempt_at": "2026-12-07T15:00:00Z",
+  "last_success_at": "2026-12-07T14:59:30Z",
+  "failure_reason": null,
+  "drift_findings": [
+    {"path": ["rate_limits"], "category": "unknown_fields", "expected": null, "found": null, "count": 1}
+  ],
+  "metrics": [
+    {
+      "account": null,
+      "limit_group": "default",
+      "window": "5h",
+      "window_kind": "fixed",
+      "window_duration_seconds": 18000,
+      "resets_at": "2026-12-07T18:00:00Z",
+      "remaining_percent": 40.0,
+      "availability": "available",
+      "precision": "native",
+      "completeness": "complete",
+      "source": "claude_statusline",
+      "blocking": "unknown",
+      "observed_at": "2026-12-07T14:59:30Z"
+    }
+  ]
+}
+```
+
+**Forma de exibição:** `to_display_dict(snapshot, policies, now)` devolve a forma serializada acrescida de `generated_at` no topo e de `freshness` (`current`, `stale` ou `null`) em cada métrica. É a base do `--json` da #10, só de saída: `from_dict` a rejeita e ela nunca é gravada.
 
 ## Telas
 nenhuma (Interface: não)
@@ -74,64 +173,74 @@ nenhuma (Interface: não)
 ## Critérios de aceite
 | ID | Critério | Verificação |
 |---|---|---|
-| CA1 | Identidades que diferem em harness, conta (inclusive ausente × nomeada), grupo ou janela são séries diferentes; mesma série com `resets_at` diferente é a mesma série e outro ciclo | unitário `tests/core/test_snapshot.py` |
-| CA2 | Os seis atributos combinam livremente (ex.: `stale` + `estimated` + `blocked`), respeitada só a relação entre disponibilidade e valor | unitário `test_snapshot.py` |
-| CA3 | `remaining_percent` aceita 0 e 100 e rejeita negativo, acima de 100, NaN, infinito e booleano; `available` sem valor e `waiting` com valor são rejeitados | unitário `test_snapshot.py` |
-| CA4 | `0%` não vira `blocked`, e valor ausente nunca vira `0` em nenhuma operação do contrato, inclusive serialização | unitário `test_snapshot.py`, `test_serialization.py` |
-| CA5 | Datas sem fuso são rejeitadas | unitário `test_snapshot.py` |
-| CA6 | `waiting`, `failed`, `absent` e `disabled` são estados distintos e seguem a tabela "Estado do coletor"; motivo de falha existe se, e só se, o estado é `failed` | unitário `test_merge.py` |
-| CA7 | Falha após sucesso preserva as métricas e `last_success_at`, atualiza `last_attempt_at` e registra o motivo; o sucesso seguinte limpa o motivo | unitário `test_merge.py` |
-| CA8 | Primeira coleta com falha produz snapshot sem métricas e sem `last_success_at` | unitário `test_merge.py` |
-| CA9 | Listagem completa remove séries que sumiram; listagem incompleta as mantém como `unavailable` | unitário `test_merge.py` |
-| CA10 | Resultado mais antigo que a última tentativa é ignorado; com horário igual, é aplicado | unitário `test_merge.py` |
-| CA11 | Claude Code: 180 s é `current`, acima de 180 s é `stale` | unitário `test_staleness.py` |
-| CA12 | Em todos os coletores, `now >= resets_at` é `stale`; sem `resets_at` e sem idade máxima, é `current` | unitário `test_staleness.py` |
-| CA13 | `observed_at` no futuro é `stale` | unitário `test_staleness.py` |
-| CA14 | Serializar e desserializar devolve um snapshot igual, com `schema_version` 1 e sem campo de atualidade | unitário `test_serialization.py` |
-| CA15 | Versão desconhecida, campo extra, campo ausente ou valor inválido levantam `SnapshotContractError` sem incluir o valor recebido na mensagem | unitário `test_serialization.py` |
-| CA16 | O verificador classifica os casos da tabela "Schema drift", inclusive em objetos, listas e mapas aninhados | unitário `test_drift.py` |
-| CA17 | Com um segredo sintético em valores e em nomes de chaves de mapa, nenhum achado o contém | unitário `test_drift.py` |
-| CA18 | `make lint` e `make test` passam, `metreo.core` respeita a fronteira de camadas e o projeto segue sem dependências de runtime | comandos + leitura de `pyproject.toml` |
+| CA1 | Identidades que diferem em harness, conta (inclusive ausente × nomeada), grupo ou janela são séries diferentes; `cycle_key` muda com `resets_at` em janela `fixed` e é ausente em `rolling`, `unknown` ou sem `resets_at` | unitário `tests/core/test_snapshot.py` |
+| CA2 | Matriz parametrizada: cada disponibilidade com valor combina com todos os valores de precisão, completude e bloqueio, e a atualidade é calculada sem alterar nenhum deles | unitário `test_snapshot.py`, `test_staleness.py` |
+| CA3 | `remaining_percent` aceita 0 e 100 e rejeita negativo, acima de 100, NaN, infinito e booleano; `available` sem valor, `waiting` com valor e `observed_at` sem valor (ou valor sem `observed_at`) são rejeitados | unitário `test_snapshot.py` |
+| CA4 | Na construção, combinação, serialização, desserialização e exibição, valor ausente permanece ausente e o bloqueio registrado não muda (`0%` com `unknown` continua `unknown`) | unitário `test_snapshot.py`, `test_merge.py`, `test_serialization.py` |
+| CA5 | Cada regra da tabela "Identidade da franquia" tem casos aceitos e rejeitados, inclusive `""`, `300m`, `24h`, `window_duration` zero, negativa ou divergente, e procedência de outro harness | unitário `test_snapshot.py` |
+| CA6 | Datas sem fuso são rejeitadas; com outro fuso, são normalizadas para UTC; `resets_at` perde as frações de segundo | unitário `test_snapshot.py` |
+| CA7 | Snapshot com série repetida ou métrica de outro harness, e combinação com harness diferente, são rejeitados | unitário `test_snapshot.py`, `test_merge.py` |
+| CA8 | Cada combinação proibida da tabela "Resultado de uma coleta" é rejeitada, inclusive `ok` sem nenhum valor | unitário `test_merge.py` |
+| CA9 | Falha após sucesso preserva métricas e `last_success_at`, atualiza `last_attempt_at` e registra o motivo; o sucesso seguinte limpa o motivo | unitário `test_merge.py` |
+| CA10 | Série em 40% que volta sem valor num `ok` mantém 40% e o `observed_at`, como `unavailable` | unitário `test_merge.py` |
+| CA11 | Listagem completa remove séries que sumiram; incompleta (o padrão) as mantém como `unavailable` | unitário `test_merge.py` |
+| CA12 | `waiting`, `failed`, `absent` e `disabled`, com e sem leitura anterior, produzem os campos das tabelas de combinação | unitário `test_merge.py` |
+| CA13 | `last_success_at` é o maior `observed_at` recebido, também em listagem incompleta; ler agora uma captura de ontem registra ontem | unitário `test_merge.py` |
+| CA14 | Resultado anterior a `status_at` é ignorado e com horário igual é aplicado; com `status_at` no futuro é aplicado; `ok` iniciado antes de `disabled` é ignorado | unitário `test_merge.py` |
+| CA15 | Em janela `fixed`, diferença de 60 s em `resets_at` mantém o guardado e de 61 s adota o novo | unitário `test_merge.py` |
+| CA16 | Nos quatro coletores, 180 s é `current` e acima disso é `stale`; sobrepor a política de um não altera os outros; idade máxima zero, negativa ou ausente é rejeitada | unitário `test_staleness.py` |
+| CA17 | `now >= resets_at` e `observed_at` no futuro são `stale`; métrica sem valor não tem atualidade | unitário `test_staleness.py` |
+| CA18 | Serializar e desserializar devolve um snapshot igual; a saída tem as chaves do exemplo, todas presentes, sem `freshness` | unitário `test_serialization.py` |
+| CA19 | `to_display_dict` acrescenta só `generated_at` e `freshness`, e `from_dict` rejeita essa forma | unitário `test_serialization.py` |
+| CA20 | Versão desconhecida, campo extra, campo ausente ou valor inválido levantam `SnapshotContractError`; com um segredo sintético como valor e como nome de campo, o traceback formatado não o contém, também na construção direta | unitário `test_serialization.py`, `test_snapshot.py` |
+| CA21 | O verificador classifica cada linha das tabelas de "Schema drift" nos quatro nós, aninhados e na raiz | unitário `test_drift.py` |
+| CA22 | Um segredo curto alfanumérico como valor, como chave de mapa e como nome de campo desconhecido não aparece em nenhum achado | unitário `test_drift.py` |
+| CA23 | Os `drift_findings` são guardados, limpos e mantidos conforme a regra, e sobrevivem à serialização | unitário `test_merge.py`, `test_serialization.py` |
+| CA24 | `make lint` e `make test` passam, `metreo.core` respeita a fronteira de camadas e o projeto segue sem dependências de runtime | comandos + leitura de `pyproject.toml` |
 
 ## Fora de escopo
 - Gravação em disco, travas, histórico, retenção e poda (#9).
-- Coletores reais, formato esperado de cada fonte, detecção de instalação e idade máxima de Codex, Antigravity e OpenCode Go (#5 a #8).
-- Onde o usuário desabilita um harness (configuração), CLI `--json` e TUI (#10 a #12).
+- Coletores reais, formato esperado de cada fonte, detecção de instalação, uso de `complete_listing` e validação da idade máxima (#5 a #8).
+- Onde o usuário desabilita um harness, arquivo de configuração, comando `--json` e TUI (#10 a #12).
 - ICS, saúde dos provedores e alertas (M2).
 
 ## Desenho técnico
-**Arquivos e módulos** (novos, salvo indicação; hoje não há consumidores):
+**Arquivos e módulos** (todos novos; hoje não há consumidores):
 - `src/metreo/core/snapshot.py`: enums, `QuotaIdentity`, `QuotaMetric`, `CollectorSnapshot`, `SnapshotContractError`.
 - `src/metreo/core/merge.py`: `CollectionResult` e `merge_snapshot`.
-- `src/metreo/core/staleness.py`: `StalenessPolicy`, políticas por harness e `evaluate_freshness`.
-- `src/metreo/core/serialization.py`: `to_dict` e `from_dict`.
-- `src/metreo/core/drift.py`: descrição de formato e `check_shape`.
+- `src/metreo/core/staleness.py`: `StalenessPolicy`, `DEFAULT_POLICIES` e `evaluate_freshness`.
+- `src/metreo/core/serialization.py`: `to_dict`, `from_dict` e `to_display_dict`.
+- `src/metreo/core/drift.py`: nós de formato, `DriftFinding` e `check_shape`.
 - `tests/core/test_{snapshot,merge,staleness,serialization,drift}.py`.
 
-**Dados:** nenhuma gravação. A forma serializada é um dicionário compatível com JSON, com datas ISO 8601 em UTC.
+**Dados:** nenhuma gravação.
 
-**Interfaces:**
-- `QuotaIdentity(harness, account, limit_group, window, window_duration, resets_at)`, com `series_key` e `cycle_key`. `window_duration` é opcional, positiva quando presente e não faz parte das chaves. `resets_at` é truncado para segundos.
-- `QuotaMetric(identity, remaining_percent, availability, precision, completeness, source, blocking, observed_at)`.
-- `CollectorSnapshot(harness, status, metrics, last_attempt_at, last_success_at, failure_reason)`, sem séries repetidas e só com métricas do próprio harness.
-- `merge_snapshot(previous | None, result) -> CollectorSnapshot`; `result` traz `harness`, `status`, `attempted_at`, `metrics`, `complete_listing` e `failure_reason`.
-- `evaluate_freshness(metric, policy, now) -> Freshness`.
-- `check_shape(payload, shape) -> tuple[DriftFinding, ...]`; cada achado diz se é quebra.
-- `Harness`: `claude_code`, `codex_cli`, `antigravity`, `opencode_go`.
+**Interfaces** (`?` = pode ser ausente):
+- `QuotaIdentity(harness, account?, limit_group, window, window_kind, window_duration?, resets_at?)`, com `series_key` e `cycle_key?`.
+- `QuotaMetric(identity, remaining_percent?, availability, precision, completeness, source, blocking, observed_at?)`.
+- `CollectionResult(harness, status, attempted_at, metrics=(), complete_listing=False, failure_reason?, drift_findings=())`.
+- `CollectorSnapshot(harness, status, status_at, metrics, last_attempt_at?, last_success_at?, failure_reason?, drift_findings)`.
+- `merge_snapshot(previous?, result, now) -> CollectorSnapshot`.
+- `evaluate_freshness(metric, policy, now) -> Freshness?`.
+- `check_shape(payload, shape) -> tuple[DriftFinding, ...]`; a categoria diz se é quebra.
 - `FailureReason`: `timeout`, `process_error`, `network_error`, `auth_error`, `http_error`, `invalid_response`, `schema_drift`, `internal_error`.
 
 **Decisões:**
 - Contrato em `metreo.core` (recomendação da triagem), porque o ADR 0001 reserva a camada para contratos neutros. Alternativa descartada: `metreo.collectors`, que `storage` e `intelligence` não podem importar.
-- Esta issue define modelo, serialização e combinação; o disco fica na #9 (recomendação da triagem), conforme o fatiamento e o ADR 0002. Alternativa descartada: gravar aqui.
+- Esta issue define modelo, serialização e combinação; o disco fica na #9 (recomendação da triagem). A #9 deve combinar sob a trava de escrita (ADR 0002). Alternativa descartada: gravar aqui.
 - O verificador de drift é testado com formatos sintéticos; os reais entram nas issues dos coletores (recomendação da triagem). Alternativa descartada: fixar os quatro agora.
-- Cada coletor declara a obsolescência; Claude usa 180 s, como a baseline (recomendação da triagem, `MET-P02` §2.2, `MET-P03` §4.5). Alternativa descartada: prazo único.
+- Idade máxima obrigatória, 180 s provisórios nos quatro, configurável por coletor e validada nas specs deles (pedido do usuário). Alternativa descartada: sem prazo nos três coletores ativos, que mostraria dado de dias como atual.
+- Os padrões ficam em `core`, porque `intelligence` e as interfaces precisam deles e não podem depender dos coletores para isso; as #6 a #8 alteram essa tabela se a validação pedir. Alternativa descartada: política declarada dentro de cada coletor.
 - Seis atributos do PRD, com `partial` só em completude (recomendação da triagem). Alternativa descartada: os cinco do `MET-P04`.
-- Atualidade é calculada na leitura e não é gravada, porque muda com o relógio sem nova coleta. Alternativa descartada: campo persistido, que envelheceria errado.
-- Motivo da falha é um código fechado, sem texto livre, para que segredo nenhum chegue ao snapshot. Alternativa descartada: mensagem redigida por filtro, que pode deixar passar.
+- Atualidade calculada na leitura, fora do disco e presente na forma de exibição. Alternativa descartada: campo persistido, que envelheceria errado.
+- Nenhum resultado troca um valor por "nada", e `ok` vazio é inválido. Alternativa descartada: substituição integral.
+- Listagem completa remove séries que sumiram, para não acumular franquias extintas ou de contas antigas. Alternativa descartada: manter sempre.
+- Tolerância de 60 s em `resets_at` de janela fixa, aplicada na combinação, que é onde há leitura anterior. Alternativa descartada: deixar a estabilização com o coletor.
+- Motivo da falha e procedência são códigos fechados. Alternativa descartada: texto livre filtrado, que pode deixar passar segredo.
 - `dataclasses` imutáveis e `enum` da biblioteca padrão, mantendo `dependencies = []`. Alternativa descartada: `pydantic`.
 
 **Fontes da documentação:**
-- Python 3.14, só biblioteca padrão (`dataclasses`, `enum`, `datetime`, `math`) — não verificada.
+- Python 3.14, só biblioteca padrão (`dataclasses`, `enum`, `datetime`, `math`, `re`) — não verificada.
 
 **ADR:** [docs/adr/0003-contrato-de-snapshot.md](../docs/adr/0003-contrato-de-snapshot.md) (proposto).
 
@@ -142,9 +251,11 @@ Testes unitários com relógio passado por parâmetro e dados sintéticos, confo
 nenhum
 
 ## Riscos e dúvidas
-- Os formatos reais podem exigir campos novos; a mudança sobe `schema_version` se alterar a forma serializada depois que a #9 gravar dados.
-- Uma fonte que informe a renovação como "faltam N segundos" pode gerar `resets_at` oscilante; o coletor precisa estabilizar o valor.
-- `account` não pode receber token nem credencial; cabe a cada coletor usar só um identificador da fonte.
+- Os formatos reais das quatro fontes não foram observados nesta issue e podem exigir ajuste do contrato nas #5 a #8.
+- Sem daemon, leituras com mais de 180 s aparecem como `stale` quando nada coleta; é intencional, mas precisa ser validado no uso.
+- A restrição de caracteres de `account` não distingue um identificador de um token; a garantia depende de cada coletor e dos testes dele.
+- Renovação informada como "faltam N segundos" que oscile mais de 60 s ainda gera ciclos falsos.
 
 ## Histórico
 - 2026-12-07: criação.
+- 2026-12-07: ajuste pedido pelo usuário após revisão independente (B1, B2, I1 a I11 e S1 a S5). Idade máxima de 180 s provisória nos quatro coletores, configurável por coletor e sujeita à validação nas specs deles. CAs renumerados (CA1 a CA24).
