@@ -1,6 +1,6 @@
 # ADR 0003: Contrato de snapshot versionado em `metreo.core`
 
-**Status:** proposto · **Data:** 2026-12-07 · **Origem:** issue #4
+**Status:** aceito · **Data:** 2026-12-07 · **Origem:** issue #4
 
 ## Contexto
 Coletores, persistência, inteligência e interfaces precisam trocar leituras de franquia sem importar uns aos outros ([ADR 0001](0001-stack-python-ubuntu-gnome.md)). O PRD (F2) exige identidade inequívoca, atributos ortogonais, preservação da última leitura válida e detecção de *schema drift*.
