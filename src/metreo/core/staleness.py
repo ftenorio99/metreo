@@ -1,0 +1,54 @@
+"""Política de obsolescência por coletor e cálculo da atualidade na leitura (SPEC-4)."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import StrEnum
+from types import MappingProxyType
+
+from .snapshot import Harness, QuotaMetric
+from .validation import SnapshotContractError, require_instance, to_utc
+
+
+class Freshness(StrEnum):
+    CURRENT = "current"
+    STALE = "stale"
+
+
+@dataclass(frozen=True)
+class StalenessPolicy:
+    max_age: timedelta | None = None
+
+    def __post_init__(self) -> None:
+        require_instance(self.max_age, timedelta, "max_age")
+        if self.max_age <= timedelta(0):
+            raise SnapshotContractError("o campo 'max_age' deve ser positivo")
+
+
+# 180 s é um valor PROVISÓRIO, herdado da captura do Claude Code na baseline. A spec de
+# cada coletor (#5 a #8) valida ou troca o seu. Para sobrepor um sem afetar os outros:
+# `{**DEFAULT_POLICIES, Harness.CODEX_CLI: StalenessPolicy(...)}`.
+DEFAULT_POLICIES: Mapping[Harness, StalenessPolicy] = MappingProxyType(
+    {
+        Harness.CLAUDE_CODE: StalenessPolicy(timedelta(seconds=180)),
+        Harness.CODEX_CLI: StalenessPolicy(timedelta(seconds=180)),
+        Harness.ANTIGRAVITY: StalenessPolicy(timedelta(seconds=180)),
+        Harness.OPENCODE_GO: StalenessPolicy(timedelta(seconds=180)),
+    }
+)
+
+
+def evaluate_freshness(
+    metric: QuotaMetric, policy: StalenessPolicy, now: datetime
+) -> Freshness | None:
+    """Devolve `None` quando a métrica não tem valor."""
+    require_instance(metric, QuotaMetric, "metric")
+    require_instance(policy, StalenessPolicy, "policy")
+    now = to_utc(now, "now")
+    if metric.observed_at is None:
+        return None
+    resets_at = metric.identity.resets_at
+    renewed = resets_at is not None and now >= resets_at
+    from_future = metric.observed_at > now
+    too_old = now - metric.observed_at > policy.max_age
+    return Freshness.STALE if renewed or from_future or too_old else Freshness.CURRENT
