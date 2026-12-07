@@ -1,0 +1,19 @@
+# Ambientes virtuais
+.venv/
+
+# Caches Python e ferramentas de qualidade
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Artefatos de build e cobertura
+dist/
+build/
+*.egg-info/
+.coverage
+
+# Arquivos de ambiente e segredos locais
+.env
+.env.*
+!.env.example
