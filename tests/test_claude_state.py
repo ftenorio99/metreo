@@ -98,6 +98,16 @@ def test_corrupt_capture_is_rewritten(sandbox, content) -> None:
         {"version": True},
         {
             "windows": {
+                "seven_day": {
+                    "used_percentage": None,
+                    "resets_at": None,
+                    "captured_at": None,
+                    "invalid": False,
+                }
+            }
+        },
+        {
+            "windows": {
                 "five_hour": {
                     "used_percentage": 1,
                     "resets_at": 1e300,

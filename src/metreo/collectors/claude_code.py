@@ -355,6 +355,8 @@ def _parse_window(raw: dict) -> WindowState:
     captured_at = None if raw["captured_at"] is None else _parse_moment(raw["captured_at"])
     _check(used is None or (_is_number(used) and 0 <= used <= 100))
     _check((used is None) == (captured_at is None) and isinstance(invalid, bool))
+    # Sem valor, uma janela só existe marcada como inválida.
+    _check(used is not None or invalid)
     if resets_at is not None:
         _check(_is_number(resets_at) and resets_at > 0)
         datetime.fromtimestamp(resets_at, UTC)
