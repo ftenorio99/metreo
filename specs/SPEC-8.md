@@ -44,7 +44,7 @@ Nenhum comando recebe a chave por argumento ou opção. O diretório de estado �
 
 ### `key set`, `key clear` e `key status`
 - **`key set`:** com stdin em terminal, lê com `getpass.getpass("Chave de API do OpenCode Go: ")`, sem eco. Fora de terminal, lê o stdin até o EOF, no máximo 65.536 bytes, e remove um único `\n` final (ou `\r\n`), para aceitar `secret-tool lookup … | metreo opencode-go key set` e `echo`. O valor é validado antes de chamar o `store`.
-- **`key clear`:** chama o `clear`. O código 0 do `secret-tool` vale como sucesso, também quando não havia chave.
+- **`key clear`:** chama o `clear`. Só o código 0 do `secret-tool` vale como sucesso. Sem chave gravada, o `secret-tool clear` sai com código diferente de 0, e o `key clear` responde com a falha de remoção e código 1: o comando não é idempotente.
 - **`key status`:** roda a resolução sem chamar a API e imprime uma linha em stdout.
 
 | Comando e situação | Código | Saída (stdout) |
@@ -55,7 +55,7 @@ Nenhum comando recebe a chave por argumento ou opção. O diretório de estado �
 | `key set`, `secret-tool` ausente, prazo estourado ou código diferente de 0 | 1 | `opencode-go: não foi possível gravar no cofre de segredos` (stderr) |
 | `key set`, `Ctrl+C` ou EOF no prompt | 130 ou 2 | `opencode-go: operação cancelada` (stderr), sem chamar o `secret-tool` |
 | `key clear`, código 0 | 0 | `opencode-go: chave removida do cofre de segredos` |
-| `key clear`, `secret-tool` ausente, prazo ou código diferente de 0 | 1 | `opencode-go: não foi possível remover a chave do cofre de segredos` (stderr) |
+| `key clear`, `secret-tool` ausente, prazo ou código diferente de 0 (inclusive sem chave gravada) | 1 | `opencode-go: não foi possível remover a chave do cofre de segredos` (stderr) |
 | `key status`, chave válida na variável | 0 | `opencode-go: chave na variável METREO_OPENCODE_GO_API_KEY` |
 | `key status`, chave válida no cofre | 0 | `opencode-go: chave no cofre de segredos` |
 | `key status`, problema `invalid` | 1 | `opencode-go: a chave configurada é inválida (<origem>)`, com `variável` ou `cofre` |
@@ -172,7 +172,7 @@ nenhuma (Interface: não)
 | CA5 | Resolução da chave, cada linha da tabela com um `secret-tool` falso: variável válida ganha do cofre, e o falso não é executado; variável inválida (com espaço, `\n`, 4.097 caracteres) dá `invalid` sem consultar o cofre; variável vazia consulta o cofre; `secret-tool` fora do `PATH` e um falso que dorme 10 s dão `store_unavailable`, o segundo em menos de 7 s; código 1 e stdout vazio dão `missing`; chave com `\n` final é aceita sem ele; chave com espaço ou acima de 65.536 bytes dá `invalid`. Chaves de 1 e de 4.096 caracteres são válidas. `OPENCODE_API_KEY` definida sozinha dá `missing` | unitário `tests/test_secret_store.py` e `test_opencode_go_collector.py` |
 | CA6 | O `secret-tool` falso grava os próprios argumentos, ambiente e stdin. `lookup`, `store` e `clear` recebem exatamente os argumentos da seção "Cofre". Só as seis variáveis da lista chegam, e `METREO_OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY` e uma variável com segredo sintético não chegam. O stdin do `store` é a chave exata, sem `\n`, e os do `lookup` e do `clear` estão vazios | unitário `test_secret_store.py` |
 | CA7 | `key set` com stdin fora de terminal grava a chave lida (com `\n` e com `\r\n` finais removidos), imprime a mensagem da tabela e sai com 0; com a variável definida, imprime a variante "continua prevalecendo". Valor vazio, com espaço ou acima de 4.096 caracteres sai com 2 sem executar o `secret-tool`. `secret-tool` ausente, falso com código 1 e falso que dorme além do prazo saem com 1. Com terminal simulado, o `getpass` é chamado com o prompt da tabela, e `KeyboardInterrupt` e `EOFError` saem com 130 e 2 sem executar o `secret-tool`. O parser não aceita argumento posicional nem opção com a chave | unitário `tests/test_opencode_go_cli.py` |
-| CA8 | `key clear` e `key status`: cada linha da tabela produz o código e a saída descritos, com o `secret-tool` falso; `key status` nunca faz requisição HTTP | unitário `test_opencode_go_cli.py` |
+| CA8 | `key clear` e `key status`: cada linha da tabela produz o código e a saída descritos, com o `secret-tool` falso, e o código diferente de 0 representa também o `clear` sem chave gravada; `key status` nunca faz requisição HTTP | unitário `test_opencode_go_cli.py` |
 | CA9 | Com um servidor HTTP falso local (`http.server` em `127.0.0.1`, numa rota de teste injetada), a requisição é um `GET` no caminho da rota, com `Authorization: Bearer <chave>`, `Accept: application/json` e `User-Agent: metreo/<versão>`, sem `Cookie` e sem corpo. A rota de produção em `ROUTES` é exatamente `https://opencode.ai/inference/go/v1/usage`, e `ROUTES` tem um só item | unitário `tests/test_opencode_go_http.py` |
 | CA10 | Cada linha da tabela de resultado da consulta: 401 e 403 dão `auth_error`; 302, 429, 404, 500 e 204 dão `http_error`; porta fechada dá `network_error`; JSON inválido, UTF-8 inválido, `[1]`, JSON aninhado além da recursão e corpo de 1.048.577 bytes (com e sem `Content-Length`) dão `invalid_response`. Corpo de exatamente 1.048.576 bytes com JSON válido é aceito | unitário `test_opencode_go_http.py` |
 | CA11 | Redirecionamento: um 302 para um segundo servidor falso dá `http_error`, e o segundo servidor não recebe nenhuma requisição | unitário `test_opencode_go_http.py` |
@@ -265,7 +265,7 @@ Nenhum arquivo é substituído. O módulo do Codex não muda. O empacotamento (`
 - **Cofre e cliente HTTP em `collectors`**, porque fazem parte do mecanismo de coleta, e a TUI e o indicador poderão reutilizá-los sem importar a CLI. Alternativa descartada: `storage`, que é a persistência do METREO, não credenciais de terceiros.
 
 **Fontes da documentação:**
-- `secret-tool` (libsecret-tools 0.21.7, instalado nesta máquina): `man secret-tool` (o `store` lê o segredo do stdin até o EOF e guarda um `\n` enviado; o `lookup` só acrescenta `\n` quando o stdout é terminal; código diferente de 0 em falha, sem distinguir "não encontrado" de erro) e `secret-tool` sem argumentos (uso de `store`, `lookup` e `clear`). O código de saída do `clear` sem chave gravada não está documentado e é conferido no CA22.
+- `secret-tool` (libsecret-tools 0.21.7, instalado nesta máquina): `man secret-tool` (o `store` lê o segredo do stdin até o EOF e guarda um `\n` enviado; o `lookup` só acrescenta `\n` quando o stdout é terminal; código diferente de 0 em falha, sem distinguir "não encontrado" de erro) e `secret-tool` sem argumentos (uso de `store`, `lookup` e `clear`). O código de saída do `clear` sem chave gravada não está documentado; a homologação de 2026-12-08, nesta versão, observou código diferente de 0.
 - Python 3.14.4 (`uv run python`): `inspect.getsource(urllib.request.HTTPRedirectHandler.redirect_request)` (copia `req.headers`, exceto os de conteúdo, e não os `unredirected_hdrs`). `getpass`, `ssl.create_default_context`, `datetime.fromisoformat` com `Z` e `json.loads` com `NaN`: biblioteca padrão, não verificada além disso.
 - Resposta real da API: `~/.local/state/fabrica/usage/opencode-go.jsonl` (1 linha, 04/12/2026), lida só quanto à forma (`usage.{rolling,weekly,monthly}.{status,percent,resetsAt}`, `percent` número, `resetsAt` texto ISO com milissegundos, `status` `ok`). Os campos da raiz além de `usage` não foram guardados pela baseline. O CA22 confere se há outros.
 - Histórico da baseline: `~/.local/state/fabrica/usage/monitor.jsonl`, 4.805 leituras `go` de 04 a 08/12/2026, das quais só `label`, `remaining`, `reset` e horários foram lidos por script.
@@ -294,3 +294,4 @@ nenhum
 
 ## Histórico
 - 2026-12-08: criação.
+- 2026-12-08: mudança (alterar) — a regra do `key clear` sem chave gravada supunha código 0 do `secret-tool`; a homologação mostrou o contrário, e o usuário aceitou o código 1. CAs: incluídos nenhum; removidos nenhum; alterados CA8.
