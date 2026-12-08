@@ -62,7 +62,7 @@ def store(
     timeout: float = WRITE_TIMEOUT,
 ) -> None:
     """Grava o segredo exato (o `secret-tool` guardaria um `\\n` final, então não há)."""
-    code, _ = _run(environ, ["store", f"--label={label}", *attributes], secret.encode(), timeout)
+    code = _write(environ, ["store", f"--label={label}", *attributes], secret.encode(), timeout)
     if code != 0:
         raise SecretStoreError("o cofre recusou a gravação")
 
@@ -74,9 +74,23 @@ def clear(
     timeout: float = WRITE_TIMEOUT,
 ) -> None:
     """Remove as entradas com os atributos; o código 0 vale também sem entrada."""
-    code, _ = _run(environ, ["clear", *attributes], None, timeout)
+    code = _write(environ, ["clear", *attributes], None, timeout)
     if code != 0:
         raise SecretStoreError("o cofre recusou a remoção")
+
+
+def _write(
+    environ: Mapping[str, str],
+    arguments: list[str],
+    stdin: bytes | None,
+    timeout: float,
+) -> int:
+    """Código do `store` ou do `clear`; um stdout acima do limite também é falha do cofre."""
+    try:
+        code, _ = _run(environ, arguments, stdin, timeout)
+    except SecretTooLarge:
+        raise SecretStoreError("saída do secret-tool acima do limite") from None
+    return code
 
 
 def _executable(environ: Mapping[str, str]) -> str | None:

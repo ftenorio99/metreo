@@ -112,6 +112,16 @@ def test_ca6_arguments_environment_and_stdin(tool):
     assert tool.entries("stdin") == ["", SENTINEL, ""]
 
 
+def test_store_and_clear_output_above_limit_is_a_store_error(tool):
+    # 1 MB no stdout de um `store` ou `clear` vira falha do cofre, sem traceback na CLI.
+    tool.setup(stdout=b"a" * 1_000_000)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.store(ATTRS, "rótulo", "abc", environ=environ(tool))
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.clear(ATTRS, environ=environ(tool))
+    assert all(process_gone(call["pid"]) for call in tool.calls())
+
+
 def test_child_env_keeps_only_present_names():
     assert secret_store.child_env({"PATH": "/x", "OUTRA": "y"}) == {"PATH": "/x"}
 

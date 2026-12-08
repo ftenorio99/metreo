@@ -226,8 +226,19 @@ def test_ca8_key_clear(env):
     message = "opencode-go: não foi possível remover a chave do cofre de segredos\n"
     env.tool.setup(code=1)
     assert env.run("key", "clear") == (1, "", message)
+    env.tool.setup(stdout=b"a" * 1_000_000)
+    assert env.run("key", "clear") == (1, "", message)
     env.tool.remove()
     assert env.run("key", "clear") == (1, "", message)
+
+
+def test_ca7_store_output_above_limit(env):
+    env.tool.setup(stdout=b"a" * 1_000_000)
+    assert env.run("key", "set", stdin=b"chave-abc") == (
+        1,
+        "",
+        "opencode-go: não foi possível gravar no cofre de segredos\n",
+    )
 
 
 def test_ca8_key_status(env, no_http):
