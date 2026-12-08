@@ -68,6 +68,16 @@ def test_ca5_lookup_above_limit(tool):
     assert secret_store.lookup(ATTRS, environ=environ(tool)) == "a" * 65_536
 
 
+def test_ca5_lookup_far_above_the_pipe_buffer_is_too_large_not_unavailable(tool):
+    # 1 MB não cabe no pipe: o falso fica bloqueado escrevendo até ser morto.
+    tool.setup(stdout=b"a" * 1_000_000)
+    started = time.monotonic()
+    with pytest.raises(secret_store.SecretTooLarge):
+        secret_store.lookup(ATTRS, environ=environ(tool))
+    assert time.monotonic() - started < 2
+    assert process_gone(tool.calls()[0]["pid"])
+
+
 def test_ca6_arguments_environment_and_stdin(tool):
     env = environ(
         tool,

@@ -117,12 +117,14 @@ def _run(
             except BrokenPipeError:
                 pass
         output = _read_limited(process, deadline)
+        # Acima do limite o filho pode seguir bloqueado no pipe cheio: decide antes do `wait`,
+        # e o `finally` o mata.
+        if len(output) > MAX_SECRET_BYTES:
+            raise SecretTooLarge("segredo acima do limite")
         try:
             code = process.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             raise SecretStoreUnavailable("prazo do secret-tool estourado") from None
-        if len(output) > MAX_SECRET_BYTES:
-            raise SecretTooLarge("segredo acima do limite")
         return code, output
     finally:
         # Prazo, limite ou interrupção (inclusive um sinal): o processo não fica vivo.
