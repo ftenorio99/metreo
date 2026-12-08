@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -204,6 +205,22 @@ def test_ca13_signal_at_the_end_of_popen_ends_the_group(env):
     assert len(started) == 1
     assert wait_gone(started + fake.pids())
     assert not env.snapshot_path.exists()
+
+
+def test_ca13_signal_during_shutdown_after_a_failure_still_exits_128_plus_n(env):
+    # O falso ignora `SIGTERM`: depois do timeout de 1 s, o METREO espera até 2 s antes do
+    # `SIGKILL`, e o sinal chega nessa espera, quando a consulta já terminou em falha.
+    env.monkeypatch.setattr(codex_app_server, "TIMEOUT", 1.0)
+    fake = env.fake("signal.signal(signal.SIGTERM, signal.SIG_IGN)\nhang()")
+    timer = threading.Timer(1.6, os.kill, (os.getpid(), signal.SIGTERM))
+    timer.start()
+    try:
+        code, out, err = env.run("--force")
+    finally:
+        timer.cancel()
+    assert (code, out, err) == (143, "", "codex: coleta interrompida\n")
+    assert not env.snapshot_path.exists()
+    assert wait_gone(fake.pids())
 
 
 def test_ca13_sigint_while_waiting_for_snapshot_lock(env):
@@ -492,6 +509,22 @@ def test_ca19_busy_collect_lock_exits_fast(env):
     finally:
         os.close(descriptor)
     assert code == 0 and fake.pids() == [] and not env.snapshot_path.exists()
+
+
+def test_ca12_after_a_server_that_never_reads_the_next_collection_gets_the_lock(env):
+    env.monkeypatch.setattr(codex_app_server, "TIMEOUT", 1.0)
+    env.fake("send({'method': 'x', 'id': 'a' * 524288})\nhang()")
+    started = time.monotonic()
+    assert env.run("--force") == (1, "", "codex: falha na coleta (timeout)\n")
+    assert time.monotonic() - started < 1.0 + 3
+    descriptor = os.open(env.directory / "collect.lock", os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)  # livre: não levanta
+    finally:
+        os.close(descriptor)
+    fake = env.fake(standard())
+    assert env.run("--force") == (0, "", "")
+    assert len(fake.records("pid")) == 2
 
 
 def test_ca19_snapshot_lock_busy_in_step_2(env):

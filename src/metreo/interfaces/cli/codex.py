@@ -209,6 +209,7 @@ def _consult(
         os.environ, os.path.dirname(explicit) if explicit is not None else None
     )
     signals.deferred = True
+    failed: tuple[CollectionResult, str] | None = None
     try:
         read = codex_app_server.read_rate_limits(
             executable,
@@ -221,19 +222,23 @@ def _consult(
     except CodexInterrupted as interrupted:
         raise _Interrupt(interrupted.signum) from None
     except CodexAbsent:
-        return failure(CollectorStatus.ABSENT), absent_message
+        failed = failure(CollectorStatus.ABSENT), absent_message
     except CodexFailure as error:
         message = _failure_message(error.reason)
         if error.interpreter_missing:
             message += ": o interpretador do codex (ex.: node) não foi encontrado"
-        return failure(CollectorStatus.FAILED, error.reason), message
+        failed = failure(CollectorStatus.FAILED, error.reason), message
     except Exception:
         reason = FailureReason.INTERNAL_ERROR
-        return failure(CollectorStatus.FAILED, reason), _failure_message(reason)
+        failed = failure(CollectorStatus.FAILED, reason), _failure_message(reason)
     finally:
         signals.deferred = False
-    if signals.pending is not None:  # chegou durante o encerramento do grupo
+    # Um sinal registrado vale também quando a consulta falhou (ex.: chegou durante o
+    # encerramento do grupo depois de um timeout): sai com 128 + n, sem gravar.
+    if signals.pending is not None:
         raise _Interrupt(signals.pending)
+    if failed is not None:
+        return failed
 
     try:
         result = codex_cli.build_result(
