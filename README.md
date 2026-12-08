@@ -40,6 +40,33 @@ Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, 
 
 **Restaurar à mão:** o seu comando anterior não é copiado para lugar nenhum; ele continua no próprio `statusLine.command`, entre a linha com `:` e o `)` final. Devolva esse trecho como valor de `command`. Se o comando instalado não tiver essas linhas, não havia comando anterior: apague a chave `statusLine`.
 
+## Coleta do Codex CLI
+
+O METREO consulta a franquia do Codex pelo próprio `codex app-server --stdio`, sem depender do `fnm` nem de uma versão fixa do Node. Contrato completo na [SPEC-6](specs/SPEC-6.md).
+
+```bash
+metreo codex collect                                # acha o codex pelo PATH
+metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: fnm, nvm)
+metreo codex collect --force                        # ignora o intervalo mínimo
+```
+
+Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). Num ambiente sem o `node` do `fnm` ou do `nvm` no `PATH` (cron, serviço), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
+
+**O que é gravado:** só `$XDG_STATE_HOME/metreo/codex_cli/snapshot.json` (sem a variável, `~/.local/state/metreo/codex_cli/`), com as séries de franquia e um pseudônimo da conta: `acct-` seguido de 16 dígitos do SHA-256 do `accountId`. O `accountId` em si nunca é gravado. Uma falha preserva a última leitura válida, marcada como indisponível. O METREO não gerencia contas.
+
+**Códigos de saída:**
+
+| Código | Situação |
+|---|---|
+| 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo ou outra coleta em andamento |
+| 1 | Codex não encontrado, falha na coleta ou estado do METREO inacessível |
+| 2 | `--codex` não é um executável, o diretório dele contém `:` ou a opção é desconhecida |
+| 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
+
+**O que não é repassado ao Codex:** o app-server recebe só uma lista fechada de variáveis (locale, `HOME`, diretórios XDG, D-Bus, `CODEX_HOME`, certificados e proxy). Ficam de fora, entre outras, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` e `NODE_EXTRA_CA_CERTS`. As variáveis de proxy passam porque a consulta precisa delas, inclusive um usuário e senha embutidos.
+
+**Telemetria:** só para a consulta do METREO, o analytics da OpenAI e os exportadores OpenTelemetry ficam desligados por `-c`, sem alterar o seu `config.toml`. A consulta não se inscreve em experimentos, recusa a notificação que traz o nome da máquina e se identifica como `metreo` no user agent. A chamada ainda vai à OpenAI com a sua credencial do Codex, que o METREO nunca lê. A cada execução, o app-server também grava no `CODEX_HOME` (bancos sqlite, inclusive logs locais) e sincroniza plugins pela rede.
+
 ## Estrutura inicial
 
 ```text

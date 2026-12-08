@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Sequence
 
 from metreo import __version__
-from metreo.interfaces.cli import claude
+from metreo.interfaces.cli import claude, codex
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,6 +28,14 @@ def build_parser() -> argparse.ArgumentParser:
     statusline = actions.add_parser("statusline", help="chamado pelo Claude Code")
     statusline.add_argument("--config-dir", required=True)
     statusline.add_argument("--state-dir", required=True)
+    codex_parser = commands.add_parser("codex", help="coleta de franquia do Codex CLI")
+    codex_parser.set_defaults(help_parser=codex_parser)
+    codex_actions = codex_parser.add_subparsers(dest="action")
+    collect = codex_actions.add_parser(
+        "collect", help="consulta o Codex uma vez e grava o snapshot dele"
+    )
+    collect.add_argument("--codex", help="caminho do executável codex (ex.: o do fnm ou nvm)")
+    collect.add_argument("--force", action="store_true", help="ignora o intervalo mínimo")
     return parser
 
 
@@ -47,6 +55,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return claude.uninstall()
         if args.action == "statusline":
             return claude.statusline(args.config_dir, args.state_dir)
+        parser = args.help_parser
+
+    if args.command == "codex":
+        if args.action == "collect":
+            return codex.collect(args.codex, args.force)
         parser = args.help_parser
 
     # Sem um comando a executar, exibe a ajuda em stdout.
