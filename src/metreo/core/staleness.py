@@ -28,8 +28,10 @@ class StalenessPolicy:
 # 180 s vem da captura do Claude Code na baseline e foi mantido para ele na SPEC-5: só uma
 # resposta nova renova o horário, então uma sessão parada fica antiga. Para o Codex CLI, 180 s
 # foi decidido na SPEC-6: uma falha já marca as séries `unavailable`, e o valor tolera várias
-# coletas perdidas com o intervalo mínimo de 30 s. Para o Antigravity e o OpenCode Go o valor
-# é PROVISÓRIO, até a spec de cada coletor (#7 e #8). Para sobrepor um sem afetar os outros:
+# coletas perdidas com o intervalo mínimo de 30 s. Para o OpenCode Go, 180 s foi decidido na
+# SPEC-8, pelo mesmo motivo (intervalo de 30 s e prazo de 40 s por consulta). Para o
+# Antigravity o valor é PROVISÓRIO, até a spec do coletor (#7). Para sobrepor um sem afetar os
+# outros:
 # `{**DEFAULT_POLICIES, Harness.ANTIGRAVITY: StalenessPolicy(...)}`.
 DEFAULT_POLICIES: Mapping[Harness, StalenessPolicy] = MappingProxyType(
     {
