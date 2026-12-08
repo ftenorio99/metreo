@@ -1,0 +1,158 @@
+"""Cofre de segredos do sistema pelo `secret-tool` da libsecret (SPEC-8).
+
+O segredo nunca vai em `argv`: sai do `lookup` pelo stdout em pipe e entra no `store` pelo
+stdin. O `secret-tool` recebe só as variáveis necessárias para achar o D-Bus da sessão, e
+um prazo estourado ou uma interrupção matam o processo antes de a função sair.
+"""
+
+import os
+import selectors
+import shutil
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+
+MAX_SECRET_BYTES = 65_536
+LOOKUP_TIMEOUT = 5.0
+WRITE_TIMEOUT = 30.0
+_ALLOWED_ENV = ("PATH", "HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LANG", "LC_ALL")
+_CHUNK = 65_536
+
+
+class SecretStoreError(Exception):
+    """O cofre recusou a operação (código de saída diferente de 0)."""
+
+
+class SecretStoreUnavailable(SecretStoreError):
+    """Sem `secret-tool` executável no `PATH`, ou prazo estourado."""
+
+
+class SecretTooLarge(Exception):
+    """O `lookup` devolveu mais que `MAX_SECRET_BYTES`."""
+
+
+def child_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """Ambiente do `secret-tool`: só as variáveis da lista, quando existem."""
+    return {name: environ[name] for name in _ALLOWED_ENV if name in environ}
+
+
+def lookup(
+    attributes: Sequence[str],
+    *,
+    environ: Mapping[str, str],
+    timeout: float = LOOKUP_TIMEOUT,
+) -> str | None:
+    """Segredo sem um `\\n` final, ou `None` com código diferente de 0 ou stdout vazio."""
+    code, output = _run(environ, ["lookup", *attributes], None, timeout)
+    if code != 0:
+        return None
+    if output.endswith(b"\n"):
+        output = output[:-1]
+    if not output:
+        return None
+    return output.decode("utf-8", "surrogateescape")
+
+
+def store(
+    attributes: Sequence[str],
+    label: str,
+    secret: str,
+    *,
+    environ: Mapping[str, str],
+    timeout: float = WRITE_TIMEOUT,
+) -> None:
+    """Grava o segredo exato (o `secret-tool` guardaria um `\\n` final, então não há)."""
+    code, _ = _run(environ, ["store", f"--label={label}", *attributes], secret.encode(), timeout)
+    if code != 0:
+        raise SecretStoreError("o cofre recusou a gravação")
+
+
+def clear(
+    attributes: Sequence[str],
+    *,
+    environ: Mapping[str, str],
+    timeout: float = WRITE_TIMEOUT,
+) -> None:
+    """Remove as entradas com os atributos; o código 0 vale também sem entrada."""
+    code, _ = _run(environ, ["clear", *attributes], None, timeout)
+    if code != 0:
+        raise SecretStoreError("o cofre recusou a remoção")
+
+
+def _executable(environ: Mapping[str, str]) -> str | None:
+    path = environ.get("PATH")
+    if not path:
+        return None
+    return shutil.which("secret-tool", path=path)
+
+
+def _run(
+    environ: Mapping[str, str],
+    arguments: list[str],
+    stdin: bytes | None,
+    timeout: float,
+) -> tuple[int, bytes]:
+    """Executa o `secret-tool` e devolve o código e o stdout (até o limite mais um byte)."""
+    executable = _executable(environ)
+    if executable is None:
+        raise SecretStoreUnavailable("secret-tool não encontrado")
+    deadline = time.monotonic() + timeout
+    try:
+        process = subprocess.Popen(
+            [executable, *arguments],
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=child_env(environ),
+            close_fds=True,
+        )
+    except OSError:
+        raise SecretStoreUnavailable("secret-tool não pôde ser executado") from None
+    try:
+        if stdin is not None:
+            assert process.stdin is not None
+            try:
+                process.stdin.write(stdin)
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
+        output = _read_limited(process, deadline)
+        try:
+            code = process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise SecretStoreUnavailable("prazo do secret-tool estourado") from None
+        if len(output) > MAX_SECRET_BYTES:
+            raise SecretTooLarge("segredo acima do limite")
+        return code, output
+    finally:
+        # Prazo, limite ou interrupção (inclusive um sinal): o processo não fica vivo.
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
+
+
+def _read_limited(process: subprocess.Popen, deadline: float) -> bytes:
+    assert process.stdout is not None
+    descriptor = process.stdout.fileno()
+    os.set_blocking(descriptor, False)
+    chunks: list[bytes] = []
+    size = 0
+    with selectors.DefaultSelector() as selector:
+        selector.register(descriptor, selectors.EVENT_READ)
+        while size <= MAX_SECRET_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SecretStoreUnavailable("prazo do secret-tool estourado")
+            if not selector.select(remaining):
+                continue
+            try:
+                chunk = os.read(descriptor, _CHUNK)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+    return b"".join(chunks)

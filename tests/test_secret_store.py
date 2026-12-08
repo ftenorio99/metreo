@@ -1,0 +1,119 @@
+"""Cofre de segredos pelo `secret-tool` (SPEC-8, CA5 e CA6)."""
+
+import time
+
+import pytest
+
+from metreo.collectors import secret_store
+from opencode_fakes import SENTINEL, SecretTool, process_gone
+
+ATTRS = ("application", "metreo", "provider", "opencode-go")
+ALLOWED = {"PATH", "HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LANG", "LC_ALL"}
+
+
+@pytest.fixture
+def tool(tmp_path) -> SecretTool:
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    return SecretTool(directory)
+
+
+def environ(tool: SecretTool, **extra: str) -> dict[str, str]:
+    return {"PATH": str(tool.directory), "HOME": "/nao-existe", **extra}
+
+
+def test_constants():
+    assert secret_store.LOOKUP_TIMEOUT == 5.0
+    assert secret_store.WRITE_TIMEOUT == 30.0
+    assert secret_store.MAX_SECRET_BYTES == 65_536
+
+
+def test_ca5_lookup_strips_one_trailing_newline(tool):
+    tool.setup(stdout=b"abc\n")
+    assert secret_store.lookup(ATTRS, environ=environ(tool)) == "abc"
+    tool.setup(stdout=b"abc\n\n")
+    assert secret_store.lookup(ATTRS, environ=environ(tool)) == "abc\n"
+    tool.setup(stdout=b"abc")
+    assert secret_store.lookup(ATTRS, environ=environ(tool)) == "abc"
+
+
+@pytest.mark.parametrize(("stdout", "code"), [(b"", 0), (b"\n", 0), (b"abc", 1), (b"", 1)])
+def test_ca5_lookup_missing(tool, stdout, code):
+    tool.setup(stdout=stdout, code=code)
+    assert secret_store.lookup(ATTRS, environ=environ(tool)) is None
+
+
+def test_ca5_lookup_without_secret_tool_on_path(tool):
+    with pytest.raises(secret_store.SecretStoreUnavailable):
+        secret_store.lookup(ATTRS, environ=environ(tool))
+    with pytest.raises(secret_store.SecretStoreUnavailable):
+        secret_store.lookup(ATTRS, environ={"HOME": "/nao-existe"})
+
+
+def test_ca5_lookup_timeout_kills_the_process(tool):
+    tool.setup(stdout=b"abc", sleep=10)
+    started = time.monotonic()
+    with pytest.raises(secret_store.SecretStoreUnavailable):
+        secret_store.lookup(ATTRS, environ=environ(tool))
+    assert time.monotonic() - started < 7
+
+    assert process_gone(tool.calls()[0]["pid"])
+
+
+def test_ca5_lookup_above_limit(tool):
+    tool.setup(stdout=b"a" * 65_537)
+    with pytest.raises(secret_store.SecretTooLarge):
+        secret_store.lookup(ATTRS, environ=environ(tool))
+    tool.setup(stdout=b"a" * 65_536)
+    assert secret_store.lookup(ATTRS, environ=environ(tool)) == "a" * 65_536
+
+
+def test_ca6_arguments_environment_and_stdin(tool):
+    env = environ(
+        tool,
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/bus",
+        XDG_RUNTIME_DIR="/run/user/1",
+        LANG="pt_BR.UTF-8",
+        LC_ALL="C.UTF-8",
+        METREO_OPENCODE_GO_API_KEY=SENTINEL,
+        OPENCODE_API_KEY=SENTINEL,
+        OUTRO_SEGREDO=SENTINEL,
+    )
+    tool.setup(stdout=b"x")
+    secret_store.lookup(ATTRS, environ=env)
+    secret_store.store(ATTRS, "METREO — OpenCode Go", SENTINEL, environ=env)
+    secret_store.clear(ATTRS, environ=env)
+
+    lookup, store, clear = tool.calls()
+    assert lookup["argv"] == ["lookup", "application", "metreo", "provider", "opencode-go"]
+    assert store["argv"] == [
+        "store",
+        "--label=METREO — OpenCode Go",
+        "application",
+        "metreo",
+        "provider",
+        "opencode-go",
+    ]
+    assert clear["argv"] == ["clear", "application", "metreo", "provider", "opencode-go"]
+    for call in (lookup, store, clear):
+        assert set(call["env"]) == ALLOWED
+        assert SENTINEL not in " ".join(call["argv"])
+        assert SENTINEL not in "".join(call["env"].values())
+    assert tool.entries("stdin") == ["", SENTINEL, ""]
+
+
+def test_child_env_keeps_only_present_names():
+    assert secret_store.child_env({"PATH": "/x", "OUTRA": "y"}) == {"PATH": "/x"}
+
+
+def test_store_and_clear_failures(tool):
+    with pytest.raises(secret_store.SecretStoreUnavailable):
+        secret_store.store(ATTRS, "rótulo", "abc", environ=environ(tool))
+    tool.setup(code=1)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.store(ATTRS, "rótulo", "abc", environ=environ(tool))
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.clear(ATTRS, environ=environ(tool))
+    tool.setup(sleep=10)
+    with pytest.raises(secret_store.SecretStoreUnavailable):
+        secret_store.clear(ATTRS, environ=environ(tool), timeout=0.5)
