@@ -1,0 +1,733 @@
+"""Comandos `metreo opencode-go collect` e `key` (SPEC-8, CA7, CA8 e CA13 a CA20)."""
+
+import fcntl
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from metreo.collectors import opencode_go
+from metreo.collectors.opencode_go import Route
+from metreo.interfaces.cli import opencode_go as cli
+from metreo.interfaces.cli.main import main
+from opencode_fakes import (
+    SAMPLE,
+    SENTINEL,
+    FakeServer,
+    Handler,
+    SecretTool,
+    clear_proxies,
+    closed_port,
+    hanging_responder,
+    json_responder,
+    process_gone,
+    route_for,
+)
+
+T0 = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+STATE_ERROR = "opencode-go: não foi possível acessar o estado do METREO\n"
+AUTH = "opencode-go: falha na coleta (auth_error): "
+MISSING = (
+    AUTH + "nenhuma chave configurada; use 'metreo opencode-go key set' ou "
+    "METREO_OPENCODE_GO_API_KEY\n"
+)
+INVALID = AUTH + "a chave configurada é inválida\n"
+UNAVAILABLE = AUTH + "cofre de segredos indisponível; sem cofre, use METREO_OPENCODE_GO_API_KEY\n"
+REJECTED = AUTH + "a chave foi recusada pelo OpenCode Go\n"
+
+
+@pytest.fixture(autouse=True)
+def keep_signals():
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    yield
+    for signum, handler in saved.items():
+        signal.signal(signum, handler)
+
+
+class GoEnv:
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+        self.root = root
+        self.monkeypatch = monkeypatch
+        self.capsys = capsys
+        self.home = root / "home"
+        self.home.mkdir()
+        self.xdg = root / "xdg"
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        self.tool = SecretTool(self.bin)
+        monkeypatch.setenv("HOME", str(self.home))
+        monkeypatch.setenv("XDG_STATE_HOME", str(self.xdg))
+        # Só o `secret-tool` falso no PATH: nenhum teste chega ao cofre real.
+        monkeypatch.setenv("PATH", str(self.bin))
+        for name in ("METREO_OPENCODE_GO_API_KEY", "OPENCODE_API_KEY", "DBUS_SESSION_BUS_ADDRESS"):
+            monkeypatch.delenv(name, raising=False)
+        clear_proxies(monkeypatch)
+
+    @property
+    def directory(self) -> Path:
+        return self.xdg / "metreo" / "opencode_go"
+
+    @property
+    def snapshot_path(self) -> Path:
+        return self.directory / "snapshot.json"
+
+    def stored_key(self, key: str = SENTINEL, **kwargs) -> None:
+        self.tool.setup(stdout=key.encode(), **kwargs)
+
+    def collect(
+        self, route: Route, *, force: bool = True, now: datetime = T0
+    ) -> tuple[int, str, str]:
+        self.capsys.readouterr()
+        code = cli.collect(force, now=lambda: now, route=route)
+        captured = self.capsys.readouterr()
+        return code, captured.out, captured.err
+
+    def run(self, *args: str, stdin: bytes | None = None) -> tuple[int, str, str]:
+        if stdin is not None:
+            self.monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin)))
+        self.capsys.readouterr()
+        code = main(["opencode-go", *args])
+        captured = self.capsys.readouterr()
+        return code, captured.out, captured.err
+
+    def snapshot(self) -> dict:
+        return json.loads(self.snapshot_path.read_text(encoding="utf-8"))
+
+    def child_env(self, **extra: str) -> dict[str, str]:
+        return {
+            "PATH": str(self.bin),
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.xdg),
+            **extra,
+        }
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch, capsys) -> GoEnv:
+    return GoEnv(tmp_path, monkeypatch, capsys)
+
+
+def hold_lock(path: Path) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    return descriptor
+
+
+# CA7 -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stdin", [b"chave-abc\n", b"chave-abc\r\n", b"chave-abc"])
+def test_ca7_key_set_from_stdin(env, stdin):
+    env.tool.setup()
+    code, out, err = env.run("key", "set", stdin=stdin)
+    assert (code, out, err) == (0, "opencode-go: chave gravada no cofre de segredos\n", "")
+    assert env.tool.entries("stdin") == ["chave-abc"]
+    assert env.tool.calls()[0]["argv"][0] == "store"
+
+
+def test_ca7_key_set_mentions_the_variable_that_still_wins(env):
+    env.tool.setup()
+    env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "outra")
+    code, out, _ = env.run("key", "set", stdin=b"chave-abc\n")
+    assert code == 0
+    assert out == (
+        "opencode-go: chave gravada no cofre de segredos; "
+        "METREO_OPENCODE_GO_API_KEY continua prevalecendo\n"
+    )
+
+
+@pytest.mark.parametrize("stdin", [b"", b"\n", b"com espaco e espaco", b"a" * 4097, b"a" * 70_000])
+def test_ca7_invalid_value_never_runs_secret_tool(env, stdin):
+    env.tool.setup()
+    code, out, err = env.run("key", "set", stdin=stdin)
+    assert (code, out, err) == (2, "", "opencode-go: chave inválida\n")
+    assert env.tool.calls() == []
+
+
+@pytest.mark.parametrize("scenario", ["ausente", "codigo-1", "prazo"])
+def test_ca7_store_failures(env, scenario):
+    if scenario == "codigo-1":
+        env.tool.setup(code=1)
+    elif scenario == "prazo":
+        env.tool.setup(sleep=10)
+        env.monkeypatch.setattr(cli.secret_store, "WRITE_TIMEOUT", 0.5)
+        original = cli.secret_store.store
+
+        def short_store(*args, **kwargs):
+            return original(*args, **kwargs, timeout=0.5)
+
+        env.monkeypatch.setattr(cli.secret_store, "store", short_store)
+    code, out, err = env.run("key", "set", stdin=b"chave-abc")
+    assert (code, out, err) == (
+        1,
+        "",
+        "opencode-go: não foi possível gravar no cofre de segredos\n",
+    )
+
+
+class Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def test_ca7_terminal_uses_getpass_with_the_prompt(env):
+    env.tool.setup()
+    prompts: list[str] = []
+    env.monkeypatch.setattr(sys, "stdin", Terminal())
+    env.monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: prompts.append(prompt) or "abc")
+    code, _, _ = env.run("key", "set")
+    assert code == 0 and prompts == ["Chave de API do OpenCode Go: "]
+    assert env.tool.entries("stdin") == ["abc"]
+
+
+@pytest.mark.parametrize(("error", "code"), [(KeyboardInterrupt, 130), (EOFError, 2)])
+def test_ca7_cancelled_prompt(env, error, code):
+    env.tool.setup()
+    env.monkeypatch.setattr(sys, "stdin", Terminal())
+
+    def cancel(prompt: str) -> str:
+        raise error
+
+    env.monkeypatch.setattr(cli.getpass, "getpass", cancel)
+    assert env.run("key", "set") == (code, "", "opencode-go: operação cancelada\n")
+    assert env.tool.calls() == []
+
+
+def test_ca7_parser_never_accepts_the_key_as_argument(env):
+    env.tool.setup()
+    assert env.run("key", "set", SENTINEL)[0] == 2
+    assert env.run("key", "set", "--key", SENTINEL)[0] == 2
+    assert env.tool.calls() == []
+
+
+# CA8 -------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_http(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("key status não pode chamar a API")
+
+    monkeypatch.setattr(opencode_go, "fetch_usage", forbidden)
+
+
+def test_ca8_key_clear(env):
+    env.tool.setup()
+    assert env.run("key", "clear") == (0, "opencode-go: chave removida do cofre de segredos\n", "")
+    assert env.tool.calls()[0]["argv"][0] == "clear"
+    message = "opencode-go: não foi possível remover a chave do cofre de segredos\n"
+    env.tool.setup(code=1)
+    assert env.run("key", "clear") == (1, "", message)
+    env.tool.remove()
+    assert env.run("key", "clear") == (1, "", message)
+
+
+def test_ca8_key_status(env, no_http):
+    env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "abc")
+    expected = "opencode-go: chave na variável METREO_OPENCODE_GO_API_KEY\n"
+    assert env.run("key", "status") == (0, expected, "")
+    env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "com espaço")
+    expected = "opencode-go: a chave configurada é inválida (variável)\n"
+    assert env.run("key", "status") == (1, expected, "")
+    env.monkeypatch.delenv("METREO_OPENCODE_GO_API_KEY")
+
+    env.stored_key("abc")
+    assert env.run("key", "status") == (0, "opencode-go: chave no cofre de segredos\n", "")
+    env.stored_key("com espaço")
+    expected = "opencode-go: a chave configurada é inválida (cofre)\n"
+    assert env.run("key", "status") == (1, expected, "")
+    env.tool.setup(code=1)
+    assert env.run("key", "status") == (1, "opencode-go: nenhuma chave configurada\n", "")
+    env.tool.remove()
+    expected = (
+        "opencode-go: cofre de segredos indisponível e METREO_OPENCODE_GO_API_KEY não definida\n"
+    )
+    assert env.run("key", "status") == (1, expected, "")
+
+
+# CA13 ------------------------------------------------------------------------------------
+
+
+def test_ca13_ok_waiting_and_skipped(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route) == (0, "", "")
+        assert env.snapshot()["status"] == "ok"
+        assert env.collect(server.route, force=False) == (0, "", "")
+        assert len(server.requests) == 1
+    with FakeServer(json_responder({"usage": {}})) as server:
+        expected = "opencode-go: a resposta não trouxe nenhuma janela de limite\n"
+        assert env.collect(server.route) == (0, "", expected)
+
+
+def test_ca13_another_collection_in_progress(env):
+    env.stored_key()
+    descriptor = hold_lock(env.directory / "collect.lock")
+    try:
+        with FakeServer(json_responder()) as server:
+            code, out, err = env.collect(server.route)
+    finally:
+        os.close(descriptor)
+    assert (code, out, err) == (0, "", "opencode-go: outra coleta já está em andamento\n")
+    assert server.requests == []
+
+
+@pytest.mark.parametrize(
+    ("scenario", "message"),
+    [("missing", MISSING), ("invalid", INVALID), ("unavailable", UNAVAILABLE)],
+)
+def test_ca13_key_problems(env, scenario, message):
+    if scenario == "missing":
+        env.tool.setup(code=1)
+    elif scenario == "invalid":
+        env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "com espaço")
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route) == (1, "", message)
+    assert server.requests == []
+    snapshot = env.snapshot()
+    assert (snapshot["status"], snapshot["failure_reason"]) == ("failed", "auth_error")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_ca13_rejected_key(env, status):
+    env.stored_key()
+    with FakeServer(json_responder({"erro": "x"}, status)) as server:
+        assert env.collect(server.route) == (1, "", REJECTED)
+    assert env.snapshot()["failure_reason"] == "auth_error"
+
+
+def test_ca13_other_failures(env):
+    env.stored_key()
+    with FakeServer(json_responder(status=500)) as server:
+        assert env.collect(server.route) == (1, "", "opencode-go: falha na coleta (http_error)\n")
+    route = route_for(f"http://127.0.0.1:{closed_port()}/x")
+    assert env.collect(route) == (1, "", "opencode-go: falha na coleta (network_error)\n")
+    with FakeServer(json_responder({"usage": []})) as server:
+        assert env.collect(server.route) == (1, "", "opencode-go: falha na coleta (schema_drift)\n")
+    assert env.snapshot()["failure_reason"] == "schema_drift"
+
+
+def test_ca13_internal_error_during_conversion(env):
+    env.stored_key()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(SENTINEL)
+
+    with FakeServer(json_responder()) as server:
+        route = Route(name="teste", url=server.url, auth="bearer", convert=broken)
+        code, out, err = env.collect(route)
+    assert (code, out, err) == (1, "", "opencode-go: falha na coleta (internal_error)\n")
+    assert env.snapshot()["failure_reason"] == "internal_error"
+
+
+def test_ca13_unexpected_error_outside_the_query(env):
+    env.stored_key()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(SENTINEL)
+
+    env.monkeypatch.setattr(cli, "merge_snapshot", broken)
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route) == (1, "", "opencode-go: erro interno do METREO\n")
+
+
+def test_ca13_state_directory_unusable(env):
+    env.stored_key()
+    env.xdg.write_text("não é diretório")
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route) == (1, "", STATE_ERROR)
+    assert server.requests == []
+
+
+def test_ca13_unknown_option_and_help(env):
+    assert env.run("collect", "--nao-existe")[0] == 2
+    code, out, _ = env.run()
+    assert code == 0 and "collect" in out and "key" in out
+
+
+# CA14 ------------------------------------------------------------------------------------
+
+
+def test_ca14_last_valid_reading_survives_each_failure(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route, now=T0)[0] == 0
+    first = env.snapshot()
+    values = {(m["window"], m["remaining_percent"], m["observed_at"]) for m in first["metrics"]}
+    assert len(values) == 3
+
+    def slow(handler: Handler) -> None:
+        handler.server.release.wait(3)
+
+    env.monkeypatch.setattr(opencode_go, "SOCKET_TIMEOUT", 0.5)
+    original = opencode_go.fetch_usage
+    env.monkeypatch.setattr(
+        opencode_go, "fetch_usage", lambda *a, **k: original(*a, **k, socket_timeout=0.5)
+    )
+    scenarios = [
+        (slow, "timeout"),
+        (json_responder(status=401), "auth_error"),
+        (json_responder({"usage": {"weekly": {"percent": "x"}}}), "schema_drift"),
+        (json_responder(status=503), "http_error"),
+    ]
+    last_attempt = first["last_attempt_at"]
+    for minute, (responder, reason) in enumerate(scenarios, start=1):
+        with FakeServer(responder) as server:
+            assert env.collect(server.route, now=T0 + timedelta(minutes=minute))[0] == 1
+        current = env.snapshot()
+        assert (current["status"], current["failure_reason"]) == ("failed", reason)
+        assert current["last_success_at"] == first["last_success_at"]
+        assert current["last_attempt_at"] > last_attempt
+        last_attempt = current["last_attempt_at"]
+        assert {
+            (m["window"], m["remaining_percent"], m["observed_at"]) for m in current["metrics"]
+        } == values
+        assert {m["availability"] for m in current["metrics"]} == {"unavailable"}
+
+    only_weekly = {"usage": {"weekly": SAMPLE["usage"]["weekly"]}}
+    with FakeServer(json_responder(only_weekly)) as server:
+        assert env.collect(server.route, now=T0 + timedelta(minutes=10))[0] == 0
+    final = env.snapshot()
+    assert (final["status"], final["failure_reason"]) == ("ok", None)
+    availability = {m["window"]: m["availability"] for m in final["metrics"]}
+    assert availability == {"5h": "unavailable", "7d": "available", "monthly": "unavailable"}
+
+
+# CA15 ------------------------------------------------------------------------------------
+
+
+def collected(env: GoEnv, server: FakeServer, moment: datetime, *, force: bool = False) -> bool:
+    before = (len(server.requests), len(env.tool.calls()))
+    env.collect(server.route, force=force, now=moment)
+    return (len(server.requests), len(env.tool.calls())) != before
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "skip_until", "interval"),
+    [(SAMPLE, 200, 29, 30), ({"usage": {}}, 200, 29, 30), (SAMPLE, 500, 119, 120)],
+    ids=["ok", "waiting", "failed"],
+)
+def test_ca15_minimum_interval(env, body, status, skip_until, interval):
+    assert cli.INTERVAL == timedelta(seconds=30)
+    assert cli.INTERVAL_AFTER_FAILURE == timedelta(seconds=120)
+    env.stored_key()
+    with FakeServer(json_responder(body, status)) as server:
+        assert collected(env, server, T0, force=True)
+        content = env.snapshot_path.read_bytes()
+        assert not collected(env, server, T0)
+        assert not collected(env, server, T0 + timedelta(seconds=skip_until))
+        assert env.snapshot_path.read_bytes() == content
+        assert collected(env, server, T0 + timedelta(seconds=interval))
+
+
+def test_ca15_future_last_attempt_and_force(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        assert collected(env, server, T0, force=True)
+        assert collected(env, server, T0 - timedelta(seconds=10))
+        assert collected(env, server, T0, force=True)
+
+
+# CA16 ------------------------------------------------------------------------------------
+
+
+def test_ca16_busy_collect_lock_exits_fast(env):
+    env.stored_key()
+    descriptor = hold_lock(env.directory / "collect.lock")
+    try:
+        with FakeServer(json_responder()) as server:
+            started = time.monotonic()
+            assert env.collect(server.route)[0] == 0
+            assert time.monotonic() - started < 1
+    finally:
+        os.close(descriptor)
+    assert server.requests == [] and not env.snapshot_path.exists()
+
+
+def test_ca16_snapshot_lock_busy_in_step_2(env):
+    assert cli.LOCK_SECONDS == 5.0
+    env.monkeypatch.setattr(cli, "LOCK_SECONDS", 0.3)
+    env.stored_key()
+    descriptor = hold_lock(env.directory / "snapshot.lock")
+    try:
+        with FakeServer(json_responder()) as server:
+            assert env.collect(server.route) == (1, "", STATE_ERROR)
+    finally:
+        os.close(descriptor)
+    assert server.requests == [] and env.tool.calls() == []
+
+
+HOLDER = (
+    "import fcntl, os, sys, time\n"
+    "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+    "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+    "open(sys.argv[2], 'w').close()\n"
+    "time.sleep(float(sys.argv[3]))\n"
+)
+
+
+def test_ca16_lock_released_during_query_and_busy_in_step_6(env):
+    env.monkeypatch.setattr(cli, "LOCK_SECONDS", 0.3)
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route)[0] == 0
+    before = env.snapshot_path.read_bytes()
+    marker = env.root / "holder-pronto"
+    holders: list[subprocess.Popen] = []
+
+    def respond_after_lock(handler: Handler) -> None:
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                HOLDER,
+                str(env.directory / "snapshot.lock"),
+                str(marker),
+                "3",
+            ]
+        )
+        holders.append(holder)
+        while not marker.exists():
+            time.sleep(0.01)
+        handler.send_json(SAMPLE)
+
+    try:
+        with FakeServer(respond_after_lock) as server:
+            code, _, err = env.collect(server.route, now=T0 + timedelta(minutes=1))
+    finally:
+        for holder in holders:
+            holder.kill()
+            holder.wait()
+    assert marker.exists()  # outro processo obteve a trava durante a consulta
+    assert (code, err) == (1, STATE_ERROR)
+    assert env.snapshot_path.read_bytes() == before
+
+
+# CA17 ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{corrompido",
+        json.dumps({"schema_version": 999}).encode(),
+        "outro-harness",
+    ],
+    ids=["corrompido", "versao", "outro-harness"],
+)
+def test_ca17_unreadable_snapshot_is_rewritten(env, content):
+    env.stored_key()
+    env.directory.mkdir(parents=True)
+    if content == "outro-harness":
+        with FakeServer(json_responder()) as server:
+            env.collect(server.route)
+        data = env.snapshot()
+        data["harness"] = "codex_cli"
+        content = json.dumps(data).encode()
+    env.snapshot_path.write_bytes(content)
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route)[0] == 0
+    assert env.snapshot()["harness"] == "opencode_go"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignora a permissão de leitura")
+def test_ca17_unreadable_file_exits_1_without_writing(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+        env.snapshot_path.chmod(0o000)
+        try:
+            assert env.collect(server.route) == (1, "", STATE_ERROR)
+        finally:
+            env.snapshot_path.chmod(0o600)
+    assert len(server.requests) == 1
+
+
+def test_ca17_permissions_with_open_umask_and_leftovers_removed(env):
+    env.stored_key()
+    previous = os.umask(0)
+    try:
+        env.directory.mkdir(parents=True, mode=0o777)
+        os.chmod(env.directory, 0o777)
+        leftover = env.directory / ".metreo-tmp-morto"
+        leftover.write_text("x")
+        with FakeServer(json_responder()) as server:
+            assert env.collect(server.route)[0] == 0
+    finally:
+        os.umask(previous)
+    assert env.directory.stat().st_mode & 0o777 == 0o700
+    assert env.snapshot_path.stat().st_mode & 0o777 == 0o600
+    assert not leftover.exists()
+
+
+# CA18 ------------------------------------------------------------------------------------
+
+RUNNER = (
+    "import sys\n"
+    "from metreo.collectors import opencode_go\n"
+    "from metreo.interfaces.cli.main import main\n"
+    "opencode_go.ROUTES = (opencode_go.Route(name='teste', url=sys.argv[1], auth='bearer',"
+    " convert=opencode_go.build_result),)\n"
+    "sys.exit(main(['opencode-go', 'collect', '--force']))\n"
+)
+
+
+def spawn(env: GoEnv, url: str, **extra: str) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-c", RUNNER, url],
+        env=env.child_env(**extra),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
+@pytest.mark.parametrize(
+    ("signum", "code"),
+    [(signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)],
+    ids=["SIGTERM", "SIGINT", "SIGHUP"],
+)
+def test_ca18_signal_during_the_query(env, signum, code):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+    before = env.snapshot_path.read_bytes()
+    with FakeServer(hanging_responder) as server:
+        process = spawn(env, server.url, METREO_OPENCODE_GO_API_KEY=SENTINEL)
+        assert server.arrived.wait(10)
+        process.send_signal(signum)
+        out, err = process.communicate(timeout=10)
+    assert process.returncode == code
+    assert (out, err) == (b"", b"opencode-go: coleta interrompida\n")
+    assert env.snapshot_path.read_bytes() == before
+
+
+def test_ca18_signal_during_lookup_kills_secret_tool(env):
+    env.stored_key(sleep=30)
+    with FakeServer(json_responder()) as server:
+        process = spawn(env, server.url)
+        call = env.tool.wait_started()
+        process.send_signal(signal.SIGTERM)
+        _, err = process.communicate(timeout=10)
+    assert process.returncode == 143
+    assert err == b"opencode-go: coleta interrompida\n"
+    assert process_gone(call["pid"])
+    assert server.requests == []
+
+
+# CA19 ------------------------------------------------------------------------------------
+
+
+def files_text(directory: Path) -> str:
+    return "".join(
+        path.read_bytes().decode("utf-8", "replace")
+        for path in directory.rglob("*")
+        if path.is_file()
+    )
+
+
+def test_ca19_key_never_reaches_files_outputs_or_children(env):
+    env.monkeypatch.setenv("OPENCODE_API_KEY", SENTINEL)
+    env.monkeypatch.setenv("OUTRO_SEGREDO", SENTINEL)
+    outputs: list[str] = []
+
+    def echo_401(handler: Handler) -> None:
+        handler.send(401, json.dumps({"erro": SENTINEL}).encode(), {"X-Eco": SENTINEL})
+
+    drift = {"usage": {"weekly": {"percent": SENTINEL}, SENTINEL: {"percent": 1}}}
+    responders = [
+        json_responder(),
+        echo_401,
+        json_responder({"erro": SENTINEL}, 500),
+        json_responder(drift),
+    ]
+    env.stored_key()
+    for minute, responder in enumerate(responders):
+        with FakeServer(responder) as server:
+            outputs.extend(env.collect(server.route, now=T0 + timedelta(minutes=minute))[1:])
+    route = route_for(f"http://127.0.0.1:{closed_port()}/x")
+    outputs.extend(env.collect(route, now=T0 + timedelta(minutes=9))[1:])
+
+    env.tool.setup()
+    outputs.extend(env.run("key", "set", stdin=SENTINEL.encode())[1:])
+    env.stored_key()
+    outputs.extend(env.run("key", "status")[1:])
+    outputs.extend(env.run("key", "clear")[1:])
+
+    assert SENTINEL not in files_text(env.directory)
+    assert SENTINEL not in "".join(outputs)
+    for call in env.tool.calls():
+        assert SENTINEL not in " ".join(call["argv"])
+        assert SENTINEL not in "".join(call["env"].values())
+
+
+def children_of(pid: int) -> list[int]:
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                stat = (entry / "stat").read_text()
+            except OSError:
+                continue
+            if int(stat.rsplit(")", 1)[1].split()[1]) == pid:
+                found.append(int(entry.name))
+    return found
+
+
+def test_ca19_key_absent_from_child_processes_during_a_query(env):
+    env.stored_key(sleep=0.5)
+    with FakeServer(hanging_responder) as server:
+        process = spawn(env, server.url, OPENCODE_API_KEY=SENTINEL, OUTRO_SEGREDO=SENTINEL)
+        try:
+            call = env.tool.wait_started()
+            for child in children_of(process.pid):
+                for name in ("cmdline", "environ"):
+                    try:
+                        content = Path(f"/proc/{child}/{name}").read_bytes()
+                    except OSError:
+                        continue
+                    assert SENTINEL.encode() not in content
+            assert server.arrived.wait(10)
+            for child in children_of(process.pid):
+                assert SENTINEL.encode() not in Path(f"/proc/{child}/environ").read_bytes()
+            assert SENTINEL.encode() not in Path(f"/proc/{process.pid}/cmdline").read_bytes()
+        finally:
+            process.kill()
+            process.communicate()
+    assert SENTINEL not in "".join(call["env"].values())
+    assert server.requests[0]["headers"]["authorization"] == f"Bearer {SENTINEL}"
+
+
+# CA20 ------------------------------------------------------------------------------------
+
+
+def test_ca20_other_collectors_are_untouched(env):
+    others = []
+    for name in ("claude_code", "codex_cli"):
+        directory = env.xdg / "metreo" / name
+        directory.mkdir(parents=True)
+        path = directory / "snapshot.json"
+        path.write_text('{"intocado": true}')
+        os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+        others.append(path)
+    before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in others]
+
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+    with FakeServer(json_responder(status=500)) as server:
+        env.collect(server.route)
+    env.tool.setup()
+    env.run("key", "set", stdin=b"abc")
+    env.run("key", "status")
+    env.run("key", "clear")
+
+    assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in others] == before
