@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Sequence
 
 from metreo import __version__
-from metreo.interfaces.cli import claude, codex
+from metreo.interfaces.cli import claude, codex, opencode_go
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -36,6 +36,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     collect.add_argument("--codex", help="caminho do executável codex (ex.: o do fnm ou nvm)")
     collect.add_argument("--force", action="store_true", help="ignora o intervalo mínimo")
+    go_parser = commands.add_parser("opencode-go", help="coleta de franquia do OpenCode Go")
+    go_parser.set_defaults(help_parser=go_parser)
+    go_actions = go_parser.add_subparsers(dest="action")
+    go_collect = go_actions.add_parser(
+        "collect", help="consulta a API do OpenCode Go uma vez e grava o snapshot dele"
+    )
+    go_collect.add_argument("--force", action="store_true", help="ignora o intervalo mínimo")
+    key_parser = go_actions.add_parser("key", help="chave de API no cofre de segredos")
+    key_parser.set_defaults(help_parser=key_parser)
+    key_actions = key_parser.add_subparsers(dest="key_action")
+    key_actions.add_parser("set", help="lê a chave sem eco (ou do stdin) e a grava no cofre")
+    key_actions.add_parser("clear", help="remove do cofre a chave do METREO")
+    key_actions.add_parser("status", help="informa de onde a chave viria, sem mostrá-la")
     return parser
 
 
@@ -60,6 +73,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "codex":
         if args.action == "collect":
             return codex.collect(args.codex, args.force)
+        parser = args.help_parser
+
+    if args.command == "opencode-go":
+        if args.action == "collect":
+            return opencode_go.collect(args.force)
+        if args.action == "key":
+            if args.key_action == "set":
+                return opencode_go.key_set()
+            if args.key_action == "clear":
+                return opencode_go.key_clear()
+            if args.key_action == "status":
+                return opencode_go.key_status()
         parser = args.help_parser
 
     # Sem um comando a executar, exibe a ajuda em stdout.

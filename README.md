@@ -67,6 +67,41 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 **Telemetria:** só para a consulta do METREO, o analytics da OpenAI e os exportadores OpenTelemetry ficam desligados por `-c`, sem alterar o seu `config.toml`. A consulta não se inscreve em experimentos, recusa a notificação que traz o nome da máquina e se identifica como `metreo` no user agent. A chamada ainda vai à OpenAI com a sua credencial do Codex, que o METREO nunca lê. A cada execução, o app-server também grava no `CODEX_HOME` (bancos sqlite, inclusive logs locais) e sincroniza plugins pela rede.
 
+## Coleta do OpenCode Go
+
+O METREO consulta a franquia do OpenCode Go pela API HTTPS de uso, com a sua chave de API como token bearer. Contrato completo na [SPEC-8](specs/SPEC-8.md).
+
+```bash
+metreo opencode-go key set      # lê a chave sem eco e a grava no cofre de segredos
+metreo opencode-go key status   # diz de onde a chave viria, sem mostrá-la
+metreo opencode-go key clear    # remove a chave do cofre
+metreo opencode-go collect      # consulta a API uma vez e grava o snapshot
+metreo opencode-go collect --force
+```
+
+**Onde fica a chave:** no cofre de segredos do sistema (Secret Service/GNOME Keyring), na entrada `application metreo provider opencode-go`. O `key set` não aceita a chave como argumento: ele a pede sem eco no terminal, ou a lê do stdin. Para copiar a chave que o Resource Monitor já usa, sem que ela apareça na tela:
+
+```bash
+secret-tool lookup application fabrica-monitor provider opencode-go | metreo opencode-go key set
+```
+
+**Sessões headless/SSH:** sem cofre disponível, defina `METREO_OPENCODE_GO_API_KEY` só na sessão, a partir de uma fonte segura. Quando definida e não vazia, ela prevalece sobre o cofre. Se for inválida, a coleta falha em vez de recorrer ao cofre. Evite gravá-la em arquivos de shell (`.bashrc`), onde ficaria em texto plano. A variável `OPENCODE_API_KEY` não é lida.
+
+Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). A consulta usa só `https://opencode.ai/inference/go/v1/usage`, nunca segue redirecionamentos e respeita as variáveis de proxy do ambiente.
+
+**O que é gravado:** só `$XDG_STATE_HOME/metreo/opencode_go/snapshot.json` (sem a variável, `~/.local/state/metreo/opencode_go/`), com as janelas de 5 h, 7 dias e mensal. A resposta não identifica a conta, e nada é derivado da chave. Uma falha preserva a última leitura válida, marcada como indisponível.
+
+**Códigos de saída de `collect`:**
+
+| Código | Situação |
+|---|---|
+| 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo ou outra coleta em andamento |
+| 1 | chave ausente, inválida, recusada ou cofre indisponível (`auth_error`), outra falha na coleta ou estado do METREO inacessível |
+| 2 | opção desconhecida |
+| 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
+
+**O que nunca é exposto:** a chave não vai para arquivos do METREO, `argv`, stdout, stderr, snapshot nem para o ambiente de subprocessos. O único subprocesso é o `secret-tool`, que recebe só `PATH`, `HOME`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `LANG` e `LC_ALL`, e a chave só pelo stdin, no `key set`.
+
 ## Estrutura inicial
 
 ```text
