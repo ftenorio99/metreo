@@ -73,7 +73,7 @@ def clear(
     environ: Mapping[str, str],
     timeout: float = WRITE_TIMEOUT,
 ) -> None:
-    """Remove as entradas com os atributos; o código 0 vale também sem entrada."""
+    """Remove as entradas com os atributos; sem entrada, o `secret-tool` falha."""
     code = _write(environ, ["clear", *attributes], None, timeout)
     if code != 0:
         raise SecretStoreError("o cofre recusou a remoção")
