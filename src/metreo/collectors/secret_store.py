@@ -106,7 +106,10 @@ def _run(
     stdin: bytes | None,
     timeout: float,
 ) -> tuple[int, bytes]:
-    """Executa o `secret-tool` e devolve o código e o stdout (até o limite mais um byte)."""
+    """Executa o `secret-tool` e devolve o código e o stdout, de até `MAX_SECRET_BYTES` bytes.
+
+    Um stdout maior levanta `SecretTooLarge` sem esperar o fim do processo.
+    """
     executable = _executable(environ)
     if executable is None:
         raise SecretStoreUnavailable("secret-tool não encontrado")
