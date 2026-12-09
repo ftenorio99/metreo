@@ -289,6 +289,7 @@ def read_usage(
     try:
         process = subprocess.Popen(
             [executable, "usage", "--json"],
+            shell=False,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

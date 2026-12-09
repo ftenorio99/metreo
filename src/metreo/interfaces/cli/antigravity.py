@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from metreo.collectors.antigravity import (
     AntigravityInterrupted,
 )
 from metreo.core.merge import CollectionResult, merge_snapshot
-from metreo.core.snapshot import CollectorStatus, FailureReason, Harness
+from metreo.core.snapshot import Availability, CollectorStatus, FailureReason, Harness
 from metreo.storage import files
 from metreo.storage.snapshots import load_snapshot, save_snapshot
 
@@ -210,6 +211,14 @@ def _locked(
             files.remove_leftovers(directory)
             stored = load_snapshot(path, Harness.ANTIGRAVITY)
             merged = merge_snapshot(stored, result, now())
+            if result.status is CollectorStatus.WAITING and stored is not None:
+                merged = replace(
+                    merged,
+                    metrics=tuple(
+                        replace(metric, availability=Availability.UNAVAILABLE)
+                        for metric in merged.metrics
+                    ),
+                )
             if merged is not stored:
                 save_snapshot(path, merged)
     except OSError, files.LockTimeout:

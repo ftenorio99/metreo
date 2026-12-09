@@ -15,7 +15,7 @@ from metreo.core.staleness import (
 
 
 @pytest.mark.parametrize("harness", Harness)
-def test_provisional_default_is_180_seconds(harness) -> None:
+def test_default_staleness_is_180_seconds(harness) -> None:
     """CA16."""
     built = metric()
     policy = DEFAULT_POLICIES[harness]

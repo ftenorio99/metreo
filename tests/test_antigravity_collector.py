@@ -212,3 +212,91 @@ def test_reset_sentinel_naive_and_invalid_resets():
         ]
     )
     assert len(convert(mixed).metrics) == 1
+
+
+def test_mapping_contract_all_metrics_have_native_metadata():
+    result = convert(response())
+    for metric in result.metrics:
+        assert metric.identity.harness.value == "antigravity"
+        assert metric.identity.account is None
+        assert metric.precision.value == "native"
+        assert metric.completeness.value == "complete"
+        assert metric.source is Source.AGY_USAGE
+        assert metric.blocking.value == "unknown"
+        if metric.remaining_percent is not None:
+            assert metric.observed_at == T0
+        else:
+            assert metric.observed_at is None
+
+
+def test_bucket_limit_and_empty_or_long_slug_rejected():
+    too_many = response(
+        [
+            {
+                "name": "Group",
+                "buckets": [
+                    {"id": f"x-{i}", "window": f"{i + 1}d", "remaining_fraction": 1}
+                    for i in range(65)
+                ],
+            }
+        ]
+    )
+    assert convert(too_many).failure_reason is FailureReason.INVALID_RESPONSE
+    for name in (" !!! ", "a" * 70):
+        body = response(
+            [{"name": name, "buckets": [{"id": "x", "window": "5h", "remaining_fraction": 1}]}]
+        )
+        assert convert(body).failure_reason is FailureReason.INVALID_RESPONSE
+
+
+def test_invalid_reset_omits_only_affected_series_and_all_invalid_fails():
+    groups = [
+        {
+            "name": "G",
+            "buckets": [
+                {
+                    "id": "x",
+                    "window": "5h",
+                    "remaining_fraction": 1,
+                    "reset_time": "2025-01-01T00:00:00",
+                },
+                {"id": "y", "window": "2h", "remaining_fraction": 1},
+            ],
+        }
+    ]
+    assert len(convert(response(groups)).metrics) == 1
+    all_bad = response(
+        [
+            {
+                "name": "G",
+                "buckets": [
+                    {
+                        "id": "x",
+                        "window": "5h",
+                        "remaining_fraction": 1,
+                        "reset_time": "9999-12-31T23:59:59-23:00",
+                    }
+                ],
+            }
+        ]
+    )
+    assert convert(all_bad).failure_reason is FailureReason.INVALID_RESPONSE
+
+
+def test_nested_unknown_and_wrong_types_are_schema_drift_without_echoing_values():
+    body = response()
+    body["command"]["data"]["groups"][0]["unexpected-secret"] = "secret-value"
+    result = convert(body)
+    assert result.status is CollectorStatus.OK
+    assert "unexpected-secret" not in repr(result.drift_findings)
+    assert "secret-value" not in repr(result.drift_findings)
+    bad = response()
+    bad["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] = "secret-value"
+    failed = convert(bad)
+    assert failed.failure_reason is FailureReason.SCHEMA_DRIFT
+    assert "secret-value" not in repr(failed.drift_findings)
+    missing = response()
+    del missing["command"]["data"]["groups"][0]["buckets"][0]["id"]
+    broken = convert(missing)
+    assert broken.failure_reason is FailureReason.SCHEMA_DRIFT
+    assert "gemini-pro" not in repr(broken.drift_findings)
