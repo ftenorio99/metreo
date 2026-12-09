@@ -69,8 +69,9 @@ def write_entries(path: Path, entries: list) -> None:
     raw = (json.dumps({"schema_version": 1, "entries": entries}, ensure_ascii=True) + "\n").encode()
     if len(raw) > MAX_BYTES:
         raise StorageLimit("limite de armazenamento atingido")
-    files.remove_leftovers(path.parent)
-    files.write_atomic(path, raw)
+    prefix = f".metreo-{path.stem}-tmp-"
+    files.remove_leftovers(path.parent, prefix=prefix)
+    files.write_atomic(path, raw, temp_prefix=prefix)
 
 
 def lock(path: Path):

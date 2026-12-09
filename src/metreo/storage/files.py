@@ -42,6 +42,7 @@ def write_atomic(
     *,
     mode: int = 0o600,
     before_replace: Callable[[], None] | None = None,
+    temp_prefix: str = TEMP_PREFIX,
 ) -> None:
     """Grava por temporário no mesmo diretório, com `fsync`, e renomeia sobre `path`.
 
@@ -49,7 +50,7 @@ def write_atomic(
     `mode` só é aplicado logo antes de renomear.
     `before_replace` roda com o temporário já gravado; se levantar, `path` fica intacto.
     """
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=TEMP_PREFIX)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=temp_prefix)
     try:
         with os.fdopen(descriptor, "wb") as handle:
             os.fchmod(handle.fileno(), 0o600)  # a `umask` pode ter restringido mais
@@ -67,9 +68,9 @@ def write_atomic(
         raise
 
 
-def remove_leftovers(directory: Path) -> None:
+def remove_leftovers(directory: Path, *, prefix: str = TEMP_PREFIX) -> None:
     """Apaga temporários de execuções mortas. Chame com a trava que protege o diretório."""
-    for leftover in directory.glob(f"{TEMP_PREFIX}*"):
+    for leftover in directory.glob(f"{prefix}*"):
         leftover.unlink(missing_ok=True)
 
 

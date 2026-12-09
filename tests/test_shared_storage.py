@@ -264,3 +264,64 @@ def test_real_entry_limits_and_deterministic_order(state):
     with pytest.raises(records.StorageLimit):
         dedup.claim(f"{10000:064x}", NOW)
     assert path.read_bytes() == before
+
+
+def test_history_and_snapshot_temporary_files_are_isolated(state):
+    from metreo.storage import files
+
+    directory = state / "codex_cli"
+    files.ensure_private_dir(directory)
+    snapshot_leftover = directory / f"{files.TEMP_PREFIX}snapshot"
+    history_leftover = directory / ".metreo-history-tmp-orphan"
+    snapshot_leftover.write_text("snapshot")
+    history_leftover.write_text("history")
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert snapshot_leftover.read_text() == "snapshot"
+    assert not history_leftover.exists()
+    active_history = directory / ".metreo-history-tmp-active"
+    active_history.write_text("history")
+    files.remove_leftovers(directory)
+    assert active_history.read_text() == "history"
+    assert not snapshot_leftover.exists()
+
+
+def test_snapshot_cleanup_during_history_write_preserves_both(state, monkeypatch):
+    import threading
+
+    from metreo.storage import files
+
+    directory = state / "codex_cli"
+    files.ensure_private_dir(directory)
+    ready = threading.Event()
+    release = threading.Event()
+    errors = []
+    original = files.write_atomic
+
+    def delayed_write(path, data, **kwargs):
+        def pause():
+            ready.set()
+            assert release.wait(5)
+
+        return original(path, data, before_replace=pause, **kwargs)
+
+    monkeypatch.setattr(files, "write_atomic", delayed_write)
+
+    def append():
+        try:
+            history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+        except Exception as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=append)
+    thread.start()
+    try:
+        assert ready.wait(5)
+        files.remove_leftovers(directory)
+        original(directory / "snapshot.json", b"snapshot")
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert not errors
+    assert history.read_history(Harness.CODEX_CLI, NOW) == (metric(),)
+    assert (directory / "snapshot.json").read_bytes() == b"snapshot"
