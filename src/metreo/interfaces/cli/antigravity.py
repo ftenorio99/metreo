@@ -238,7 +238,7 @@ def _consult(
     now: Callable[[], datetime],
     signals: _Signals,
 ) -> tuple[CollectionResult, str | None]:
-    executable = explicit or shutil.which("agy", path=os.environ.get("PATH"))
+    executable = explicit or shutil.which("agy", path=os.environ.get("PATH", ""))
     if executable is None:
         result = collector.failure_result(
             CollectorStatus.ABSENT,

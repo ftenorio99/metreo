@@ -99,6 +99,20 @@ def test_missing_executable_records_absent(tmp_path, monkeypatch):
     assert snapshot is not None and snapshot.status is CollectorStatus.ABSENT
 
 
+def test_missing_path_does_not_use_system_default(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    bindir = tmp_path / "system-bin"
+    bindir.mkdir()
+    fake_agy(bindir / "agy", _body())
+    monkeypatch.setattr(os, "confstr", lambda name: str(bindir))
+    monkeypatch.delenv("PATH", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+
+    assert main(["antigravity", "collect", "--force"]) == 1
+    snapshot = load_snapshot(state / "metreo/antigravity/snapshot.json", Harness.ANTIGRAVITY)
+    assert snapshot is not None and snapshot.status is CollectorStatus.ABSENT
+
+
 def test_path_lookup_resolves_relative_path_before_changing_cwd(tmp_path, monkeypatch):
     state = tmp_path / "state"
     bindir = tmp_path / "bin"
