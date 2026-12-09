@@ -213,6 +213,28 @@ def test_reinstall_rewrites_new_paths_and_keeps_previous(sandbox, monkeypatch) -
     assert not (old / "claude_code" / "capture.json").exists()
 
 
+def test_reinstall_after_state_move_preserves_data(sandbox, monkeypatch) -> None:
+    sandbox.write_settings(status_line())
+    sandbox.install()
+    sandbox.capture.write_text('{"saved": true}')
+    registry = sandbox.registry.read_bytes()
+    old = sandbox.state
+    new_xdg = sandbox.root / "novo"
+    new_xdg.mkdir()
+    shutil.move(old, new_xdg / "metreo")
+    old.symlink_to(new_xdg / "metreo", target_is_directory=True)
+    monkeypatch.setenv("XDG_STATE_HOME", str(new_xdg))
+    monkeypatch.setattr(claude, "LOCK_SECONDS", 0.1)
+    sandbox.xdg = new_xdg
+
+    sandbox.install()
+
+    assert parsed(sandbox.command()).state_dir == str(sandbox.state)
+    assert parsed(sandbox.command()).previous == PREVIOUS
+    assert sandbox.registry.read_bytes() == registry
+    assert sandbox.capture.read_text() == '{"saved": true}'
+
+
 def test_install_refuses_strange_command(sandbox) -> None:
     sandbox.write_settings(status_line("x; metreo claude statusline"))
     assert_refused(sandbox)
