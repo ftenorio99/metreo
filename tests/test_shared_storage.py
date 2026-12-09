@@ -587,3 +587,45 @@ def test_history_tie_break_is_stable_for_series(state, monkeypatch):
     history.append_history(Harness.CODEX_CLI, metrics, NOW)
     expected = sorted((pseudonym(m) for m in metrics), key=lambda m: m.identity.limit_group)[-2:]
     assert list(history.read_history(Harness.CODEX_CLI, NOW)) == expected
+
+
+def test_unreadable_history_path_cannot_be_mistaken_for_absence(state, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    original_stat = Path.stat
+
+    def inaccessible(path, *args, **kwargs):
+        if path.name == "history.json":
+            raise PermissionError("synthetic-sensitive-path")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", inaccessible)
+    with pytest.raises(records.StorageError) as error:
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert "synthetic-sensitive-path" not in str(error.value)
+    assert not (tmp_path / "fake-vault").exists()
+    assert not (state / "history-key.json").exists()
+
+
+def test_locked_key_without_marker_never_creates_replacement(tmp_path, monkeypatch):
+    import sys
+
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state_dir))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tool = bin_dir / "secret-tool"
+    calls = tmp_path / "calls"
+    tool.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        f"open({str(calls)!r}, 'a').write(sys.argv[1] + '\\n')\n"
+        "sys.exit(1)\n"
+    )
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr(secret_store, "_probe_absence", lambda *args: False)
+    with pytest.raises(history_key.HistoryKeyError):
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert calls.read_text().splitlines() == ["lookup"]
+    assert not (state_dir / "metreo/history-key.json").exists()
+    assert not (state_dir / "metreo/codex_cli/history.json").exists()

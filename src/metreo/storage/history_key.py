@@ -48,7 +48,13 @@ def fingerprint(key: bytes) -> str:
 
 
 def _has_history(directory) -> bool:
-    return any((directory / harness.value / "history.json").exists() for harness in Harness)
+    for harness in Harness:
+        try:
+            (directory / harness.value / "history.json").stat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
 
 
 def _read_marker(directory) -> str | None:
@@ -79,7 +85,7 @@ def _check_marker(directory, key: bytes | None) -> None:
 
 def get_key(*, create: bool) -> bytes | None:
     directory = files.state_dir()
-    if not create and not (directory / _MARKER).exists() and not _has_history(directory):
+    if not create and _read_marker(directory) is None and not _has_history(directory):
         return None
     files.ensure_private_dir(directory)
     with records.lock(directory / "history-key.lock"):
