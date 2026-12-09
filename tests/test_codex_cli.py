@@ -586,7 +586,7 @@ def test_ca19_two_simultaneous_collections_start_one_app_server(env):
     "content",
     ["corrompido", "versao-desconhecida", "outro-harness"],
 )
-def test_ca20_unreadable_snapshot_is_rewritten(env, content):
+def test_ca20_unreadable_snapshot_is_preserved(env, content):
     env.fake(standard())
     assert env.run("--force")[0] == 0
     data = env.snapshot()
@@ -597,9 +597,8 @@ def test_ca20_unreadable_snapshot_is_rewritten(env, content):
     else:
         replacement = json.dumps(data | {"harness": "claude_code", "metrics": []}).encode()
     env.snapshot_path.write_bytes(replacement)
-    assert env.run()[0] == 0  # sem `--force`: o arquivo ilegível conta como ausente
-    snapshot = env.snapshot()
-    assert snapshot["harness"] == "codex_cli" and snapshot["status"] == "ok"
+    assert env.run()[0] == 1
+    assert env.snapshot_path.read_bytes() == replacement
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignora a permissão de leitura")

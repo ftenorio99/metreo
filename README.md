@@ -1,5 +1,17 @@
 # METREO
 
+## Recuperação de estado local
+
+Os arquivos de estado ficam em `$XDG_STATE_HOME/metreo/`, ou em `~/.local/state/metreo/`
+quando `XDG_STATE_HOME` não é absoluto. Um histórico ou arquivo de deduplicação corrompido
+é preservado e sua operação retorna erro. Para reiniciar o domínio, mova o arquivo
+danificado para fora desse diretório. O conteúdo anterior não é recuperado automaticamente.
+
+Se um `snapshot.json` estiver corrompido, pare todos os coletores e aguarde o término de
+coletas em andamento antes de mover o arquivo danificado. A geração anterior não pode ser
+reconstituída pelo histórico. Depois disso, o harness pode iniciar um estado novo. Guarde
+o arquivo movido em local privado para análise ou recuperação manual.
+
 **AI Resource Intelligence**
 
 Produto independente, *local-first* e focado em Linux (Ubuntu/GNOME) voltado ao monitoramento, mensuração e inteligência de consumo de recursos de inteligência artificial.

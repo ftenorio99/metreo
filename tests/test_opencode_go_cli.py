@@ -535,7 +535,7 @@ def test_ca16_lock_released_during_query_and_busy_in_step_6(env):
     ],
     ids=["corrompido", "versao", "outro-harness"],
 )
-def test_ca17_unreadable_snapshot_is_rewritten(env, content):
+def test_ca17_unreadable_snapshot_is_preserved(env, content):
     env.stored_key()
     env.directory.mkdir(parents=True)
     if content == "outro-harness":
@@ -546,8 +546,8 @@ def test_ca17_unreadable_snapshot_is_rewritten(env, content):
         content = json.dumps(data).encode()
     env.snapshot_path.write_bytes(content)
     with FakeServer(json_responder()) as server:
-        assert env.collect(server.route)[0] == 0
-    assert env.snapshot()["harness"] == "opencode_go"
+        assert env.collect(server.route)[0] == 1
+    assert env.snapshot_path.read_bytes() == content
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignora a permissão de leitura")

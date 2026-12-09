@@ -19,7 +19,8 @@ from metreo.collectors.antigravity import (
 from metreo.core.merge import CollectionResult, merge_snapshot
 from metreo.core.snapshot import Availability, CollectorStatus, FailureReason, Harness
 from metreo.storage import files
-from metreo.storage.snapshots import load_snapshot, save_snapshot
+from metreo.storage.snapshots import load_snapshot_strict as load_snapshot
+from metreo.storage.snapshots import save_snapshot
 
 LOCK_SECONDS = 5.0
 INTERVAL = timedelta(seconds=30)
