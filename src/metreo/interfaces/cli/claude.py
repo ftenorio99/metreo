@@ -154,12 +154,14 @@ def _locks(config: str | None, states: Sequence[Path], required: Path | None) ->
     """
     deadline = time.monotonic() + LOCK_SECONDS
     ordered = []
-    for state in sorted(set(states), key=str):
+    resolved_states = {Path(os.path.realpath(state)) for state in states}
+    resolved_required = None if required is None else Path(os.path.realpath(required))
+    for state in sorted(resolved_states, key=str):
         try:
             files.ensure_private_dir(state)
             files.ensure_private_dir(_claude_dir(state))
         except OSError:
-            if state == required or _claude_dir(state).exists():
+            if state == resolved_required or _claude_dir(state).exists():
                 raise
             continue
         ordered.append(_claude_dir(state))
@@ -245,7 +247,7 @@ def _install() -> list[str]:
         else:
             settings.write(planned, before_replace=record)
 
-        if old is not None and old != target:
+        if old is not None and os.path.realpath(old) != os.path.realpath(target):
             try:
                 if _read_registry(old) == config:
                     _forget(old, "capture.json")
