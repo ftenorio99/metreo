@@ -139,12 +139,20 @@ def test_store_and_clear_failures(tool):
         secret_store.clear(ATTRS, environ=environ(tool), timeout=0.5)
 
 
-def test_strict_lookup_distinguishes_absence_failure_and_value(tool):
+def test_strict_lookup_distinguishes_absence_failure_and_value(tool, monkeypatch):
+    monkeypatch.setattr(secret_store, "_probe_absence", lambda *args: True)
     tool.setup(code=1)
     assert secret_store.lookup_strict(ATTRS, environ=environ(tool)) is None
     tool.setup(stdout=b"a" * 64, code=0)
     assert secret_store.lookup_strict(ATTRS, environ=environ(tool)) == "a" * 64
     tool.setup(code=2)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.lookup_strict(ATTRS, environ=environ(tool))
+
+
+def test_strict_lookup_never_assumes_locked_item_is_absent(tool, monkeypatch):
+    tool.setup(code=1)
+    monkeypatch.setattr(secret_store, "_probe_absence", lambda *args: False)
     with pytest.raises(secret_store.SecretStoreError):
         secret_store.lookup_strict(ATTRS, environ=environ(tool))
     tool.setup(stdout=b"", code=0)
@@ -165,3 +173,14 @@ def test_strict_lookup_sanitizes_stderr_and_never_treats_error_as_absent(tmp_pat
     with pytest.raises(secret_store.SecretStoreError) as error:
         secret_store.lookup_strict(ATTRS, environ={"PATH": str(directory)})
     assert "synthetic-secret" not in str(error.value)
+
+
+def test_probe_failure_does_not_infer_absence(monkeypatch):
+    import subprocess
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("probe", 5)
+
+    monkeypatch.setattr(secret_store.subprocess, "run", timeout)
+    with pytest.raises(secret_store.SecretStoreUnavailable):
+        secret_store._probe_absence(ATTRS, {})

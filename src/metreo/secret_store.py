@@ -219,7 +219,9 @@ def lookup_strict(attributes: Sequence[str], *, environ: Mapping[str, str]) -> s
         except subprocess.TimeoutExpired:
             raise SecretStoreUnavailable("prazo do secret-tool estourado") from None
         if code == 1 and not stdout and not stderr:
-            return None
+            if _probe_absence(attributes, environ):
+                return None
+            raise SecretStoreError("item do cofre bloqueado ou inacessível")
         if code != 0 or stderr or not stdout:
             raise SecretStoreError("falha no cofre")
         if stdout.endswith(b"\n"):
@@ -236,3 +238,112 @@ def lookup_strict(attributes: Sequence[str], *, environ: Mapping[str, str]) -> s
             process.stdout.close()
         if process.stderr:
             process.stderr.close()
+
+
+def _probe_absence(attributes: Sequence[str], environ: Mapping[str, str]) -> bool:
+    """Confirma ausência de itens, inclusive bloqueados, sem consultar seu conteúdo."""
+    import sys
+
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "metreo.secret_store", "probe", *attributes],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=child_env(environ),
+            close_fds=True,
+            timeout=LOOKUP_TIMEOUT,
+            check=False,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        raise SecretStoreUnavailable("não foi possível verificar o cofre") from None
+    if result.returncode != 0 or result.stdout not in (b"absent\n", b"present\n"):
+        raise SecretStoreError("não foi possível verificar o cofre")
+    return result.stdout == b"absent\n"
+
+
+def _probe_worker(attributes: Sequence[str]) -> int:
+    """Executa SearchItems pela libsecret em processo limitado pelo chamador."""
+    import ctypes
+    import sys
+
+    if len(attributes) == 0 or len(attributes) % 2:
+        return 2
+    try:
+        glib = ctypes.CDLL("libglib-2.0.so.0")
+        gobject = ctypes.CDLL("libgobject-2.0.so.0")
+        secret = ctypes.CDLL("libsecret-1.so.0")
+        pointer = ctypes.c_void_p
+        chars = ctypes.POINTER(ctypes.c_char_p)
+        glib.g_hash_table_new.argtypes = [pointer, pointer]
+        glib.g_hash_table_new.restype = pointer
+        glib.g_hash_table_insert.argtypes = [pointer, pointer, pointer]
+        glib.g_hash_table_unref.argtypes = [pointer]
+        glib.g_strfreev.argtypes = [chars]
+        glib.g_error_free.argtypes = [pointer]
+        gobject.g_object_unref.argtypes = [pointer]
+        secret.secret_service_get_sync.argtypes = [ctypes.c_int, pointer, ctypes.POINTER(pointer)]
+        secret.secret_service_get_sync.restype = pointer
+        secret.secret_service_search_for_dbus_paths_sync.argtypes = [
+            pointer,
+            pointer,
+            pointer,
+            pointer,
+            ctypes.POINTER(chars),
+            ctypes.POINTER(chars),
+            ctypes.POINTER(pointer),
+        ]
+        secret.secret_service_search_for_dbus_paths_sync.restype = ctypes.c_int
+        entries = [ctypes.create_string_buffer(value.encode("utf-8")) for value in attributes]
+        table = glib.g_hash_table_new(
+            ctypes.cast(glib.g_str_hash, pointer), ctypes.cast(glib.g_str_equal, pointer)
+        )
+        if not table:
+            return 2
+        error = pointer()
+        service = None
+        unlocked, locked = chars(), chars()
+        try:
+            for index in range(0, len(entries), 2):
+                glib.g_hash_table_insert(
+                    table,
+                    ctypes.cast(entries[index], pointer),
+                    ctypes.cast(entries[index + 1], pointer),
+                )
+            service = secret.secret_service_get_sync(0, None, ctypes.byref(error))
+            if not service or error.value:
+                return 2
+            ok = secret.secret_service_search_for_dbus_paths_sync(
+                service,
+                None,
+                table,
+                None,
+                ctypes.byref(unlocked),
+                ctypes.byref(locked),
+                ctypes.byref(error),
+            )
+            if not ok or error.value:
+                return 2
+            present = bool((unlocked and unlocked[0]) or (locked and locked[0]))
+            sys.stdout.write("present\n" if present else "absent\n")
+            return 0
+        finally:
+            if unlocked:
+                glib.g_strfreev(unlocked)
+            if locked:
+                glib.g_strfreev(locked)
+            if error.value:
+                glib.g_error_free(error)
+            if service:
+                gobject.g_object_unref(service)
+            glib.g_hash_table_unref(table)
+    except OSError, AttributeError, ValueError:
+        return 2
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(
+        _probe_worker(sys.argv[2:]) if len(sys.argv) > 1 and sys.argv[1] == "probe" else 2
+    )

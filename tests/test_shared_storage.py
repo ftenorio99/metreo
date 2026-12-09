@@ -532,3 +532,58 @@ def test_store_failure_after_persisting_key_reuses_it(state, tmp_path, monkeypat
     history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
     assert (tmp_path / "fake-vault").read_text() == key
     assert len(history.read_history(Harness.CODEX_CLI, NOW)) == 1
+
+
+def test_key_generated_through_fake_secret_tool_is_not_exposed(tmp_path, monkeypatch, capsys):
+    import sys
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    executable = directory / "secret-tool"
+    vault = tmp_path / "fake-vault"
+    calls = tmp_path / "calls.jsonl"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        f"vault = pathlib.Path({str(vault)!r})\n"
+        f"calls = pathlib.Path({str(calls)!r})\n"
+        "with calls.open('a') as out:\n"
+        "    out.write(json.dumps({'args': sys.argv[1:], 'env': dict(os.environ)}) + '\\n')\n"
+        "if sys.argv[1] == 'lookup':\n"
+        "    if not vault.exists(): sys.exit(1)\n"
+        "    sys.stdout.write(vault.read_text())\n"
+        "elif sys.argv[1] == 'store':\n"
+        "    vault.write_text(sys.stdin.read())\n"
+    )
+    executable.chmod(0o700)
+    monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.setenv("SYNTHETIC_ENV_SECRET", "private-environment-value")
+    monkeypatch.setattr(secret_store, "_probe_absence", lambda *args: True)
+    monkeypatch.setattr(history_key.secrets, "token_bytes", lambda size: b"\x9a" * size)
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    expected = "9a" * 32
+    assert vault.read_text() == expected
+    captured = capsys.readouterr()
+    assert expected not in captured.out + captured.err
+    assert expected not in calls.read_text()
+    assert "private-environment-value" not in calls.read_text()
+    for path in (tmp_path / "state/metreo").rglob("*"):
+        if path.is_file():
+            assert expected.encode() not in path.read_bytes()
+    assert [json.loads(line)["args"][0] for line in calls.read_text().splitlines()] == [
+        "lookup",
+        "store",
+        "lookup",
+    ]
+
+
+def test_history_tie_break_is_stable_for_series(state, monkeypatch):
+    monkeypatch.setattr(records, "MAX_ENTRIES", 2)
+    metrics = [
+        replace(metric(), identity=replace(metric().identity, limit_group=f"group-{i}"))
+        for i in range(3)
+    ]
+    history.append_history(Harness.CODEX_CLI, metrics, NOW)
+    expected = sorted((pseudonym(m) for m in metrics), key=lambda m: m.identity.limit_group)[-2:]
+    assert list(history.read_history(Harness.CODEX_CLI, NOW)) == expected
