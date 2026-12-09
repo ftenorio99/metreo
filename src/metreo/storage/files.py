@@ -87,7 +87,11 @@ def locked(path: Path, deadline: float) -> Iterator[None]:
     try:
         if not path.is_dir():
             os.fchmod(descriptor, 0o600)
+        first_attempt = True
         while True:
+            if not first_attempt and time.monotonic() >= deadline:
+                raise LockTimeout("trava ocupada além do prazo")
+            first_attempt = False
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break

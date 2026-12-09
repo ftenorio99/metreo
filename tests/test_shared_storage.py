@@ -325,3 +325,23 @@ def test_snapshot_cleanup_during_history_write_preserves_both(state, monkeypatch
     assert not errors
     assert history.read_history(Harness.CODEX_CLI, NOW) == (metric(),)
     assert (directory / "snapshot.json").read_bytes() == b"snapshot"
+
+
+def test_lock_does_not_retry_at_deadline(tmp_path, monkeypatch):
+    from metreo.storage import files
+
+    clock = iter((0.0, 5.0))
+    attempts = []
+
+    def busy_then_free(fd, operation):
+        attempts.append(operation)
+        if len(attempts) == 1:
+            raise BlockingIOError
+
+    monkeypatch.setattr(files.fcntl, "flock", busy_then_free)
+    monkeypatch.setattr(files.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(files.time, "sleep", lambda delay: None)
+    with pytest.raises(files.LockTimeout):
+        with files.locked(tmp_path / "lock", 5.0):
+            pytest.fail("a trava foi concedida no prazo esgotado")
+    assert len(attempts) == 1
