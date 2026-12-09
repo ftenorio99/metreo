@@ -75,7 +75,7 @@ def remove_leftovers(directory: Path, *, prefix: str = TEMP_PREFIX) -> None:
 
 
 @contextmanager
-def locked(path: Path, deadline: float) -> Iterator[None]:
+def locked(path: Path, deadline: float, *, strict_deadline: bool = False) -> Iterator[None]:
     """Trava exclusiva em um arquivo (criado se faltar) ou em um diretório existente.
 
     `deadline` é um instante de `time.monotonic()`. O arquivo de trava nunca é apagado.
@@ -89,7 +89,7 @@ def locked(path: Path, deadline: float) -> Iterator[None]:
             os.fchmod(descriptor, 0o600)
         first_attempt = True
         while True:
-            if not first_attempt and time.monotonic() >= deadline:
+            if (strict_deadline or not first_attempt) and time.monotonic() >= deadline:
                 raise LockTimeout("trava ocupada além do prazo")
             first_attempt = False
             try:

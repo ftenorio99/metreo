@@ -252,6 +252,7 @@ def test_lock_timeout_preserves_state_and_other_domain(state, monkeypatch):
     with files.locked(lock, time.monotonic() + 1):
         with pytest.raises(files.LockTimeout):
             dedup.claim("b" * 64, NOW)
+        monkeypatch.setattr(records, "LOCK_SECONDS", 5)
         history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
     assert (state / "alerts/dedup.json").read_bytes() == before
 
@@ -629,3 +630,15 @@ def test_locked_key_without_marker_never_creates_replacement(tmp_path, monkeypat
     assert calls.read_text().splitlines() == ["lookup"]
     assert not (state_dir / "metreo/history-key.json").exists()
     assert not (state_dir / "metreo/codex_cli/history.json").exists()
+
+
+def test_expired_strict_lock_never_attempts_flock(tmp_path, monkeypatch):
+    from metreo.storage import files
+
+    attempts = []
+    monkeypatch.setattr(files.time, "monotonic", lambda: 5.0)
+    monkeypatch.setattr(files.fcntl, "flock", lambda *args: attempts.append(args))
+    with pytest.raises(files.LockTimeout):
+        with files.locked(tmp_path / "lock", 5.0, strict_deadline=True):
+            pytest.fail("trava concedida após o prazo")
+    assert attempts == []

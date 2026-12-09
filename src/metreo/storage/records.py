@@ -84,4 +84,4 @@ def write_entries(path: Path, entries: list, *, key_check: str | None = None) ->
 
 
 def lock(path: Path):
-    return files.locked(path, time.monotonic() + LOCK_SECONDS)
+    return files.locked(path, time.monotonic() + LOCK_SECONDS, strict_deadline=True)
