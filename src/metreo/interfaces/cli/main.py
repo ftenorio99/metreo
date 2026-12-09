@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Sequence
 
 from metreo import __version__
-from metreo.interfaces.cli import claude, codex, opencode_go
+from metreo.interfaces.cli import antigravity, claude, codex, opencode_go
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -36,6 +36,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     collect.add_argument("--codex", help="caminho do executável codex (ex.: o do fnm ou nvm)")
     collect.add_argument("--force", action="store_true", help="ignora o intervalo mínimo")
+    antigravity_parser = commands.add_parser(
+        "antigravity", help="coleta de franquia do Antigravity"
+    )
+    antigravity_parser.set_defaults(help_parser=antigravity_parser)
+    antigravity_actions = antigravity_parser.add_subparsers(dest="action")
+    agy_collect = antigravity_actions.add_parser(
+        "collect", help="consulta o Antigravity uma vez e grava o snapshot dele"
+    )
+    agy_collect.add_argument("--agy", help="caminho do executável agy")
+    agy_collect.add_argument("--force", action="store_true", help="ignora o intervalo mínimo")
     go_parser = commands.add_parser("opencode-go", help="coleta de franquia do OpenCode Go")
     go_parser.set_defaults(help_parser=go_parser)
     go_actions = go_parser.add_subparsers(dest="action")
@@ -73,6 +83,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "codex":
         if args.action == "collect":
             return codex.collect(args.codex, args.force)
+        parser = args.help_parser
+
+    if args.command == "antigravity":
+        if args.action == "collect":
+            return antigravity.collect(args.agy, args.force)
         parser = args.help_parser
 
     if args.command == "opencode-go":

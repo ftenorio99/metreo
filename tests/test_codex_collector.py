@@ -470,4 +470,4 @@ def test_ca23_codex_staleness_is_180_seconds_and_decided():
 
     comment = Path(staleness.__file__).read_text(encoding="utf-8")
     assert "Para o Codex CLI, 180 s\n# foi decidido na SPEC-6" in comment
-    assert "Codex" not in comment.split("PROVISÓRIO")[1].split("\n")[0]
+    assert "Antigravity, 180 s foi decidido na SPEC-7" in comment
