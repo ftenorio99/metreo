@@ -246,6 +246,7 @@ def _consult(
             generation=generation,
         )
         return result, "antigravity: agy não encontrado"
+    executable = os.path.abspath(executable)
 
     env = child_env(os.environ)
     signals.deferred = True

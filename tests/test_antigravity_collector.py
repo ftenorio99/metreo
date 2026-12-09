@@ -230,6 +230,18 @@ def test_mapping_contract_all_metrics_have_native_metadata():
 
 
 def test_bucket_limit_and_empty_or_long_slug_rejected():
+    exactly_limit = response(
+        [
+            {
+                "name": "Group",
+                "buckets": [
+                    {"id": f"x-{i}", "window": f"{i + 1}d", "remaining_fraction": 1}
+                    for i in range(64)
+                ],
+            }
+        ]
+    )
+    assert convert(exactly_limit).status is CollectorStatus.OK
     too_many = response(
         [
             {

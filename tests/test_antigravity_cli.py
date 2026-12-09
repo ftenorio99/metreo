@@ -99,6 +99,20 @@ def test_missing_executable_records_absent(tmp_path, monkeypatch):
     assert snapshot is not None and snapshot.status is CollectorStatus.ABSENT
 
 
+def test_path_lookup_resolves_relative_path_before_changing_cwd(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    executable = bindir / "agy"
+    fake_agy(executable, _body())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("PATH", "bin")
+    assert main(["antigravity", "collect", "--force"]) == 0
+    snapshot = load_snapshot(state / "metreo/antigravity/snapshot.json", Harness.ANTIGRAVITY)
+    assert snapshot is not None and snapshot.status is CollectorStatus.OK
+
+
 def test_exec_contract_and_exact_output_limit(tmp_path, monkeypatch):
     state, home = tmp_path / "state", tmp_path / "home"
     home.mkdir()
@@ -159,8 +173,30 @@ def test_exec_contract_and_exact_output_limit(tmp_path, monkeypatch):
     "signum, expected", [(signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)]
 )
 def test_signal_interrupts_without_writing_snapshot(tmp_path, signum, expected):
-    state, ready, executable = tmp_path / "state", tmp_path / "ready", tmp_path / "agy"
-    fake_agy(executable, _body(), f"open({str(ready)!r}, 'w').write('ready')\ntime.sleep(60)")
+    state, ready, child_ready, terminated = (
+        tmp_path / "state",
+        tmp_path / "ready",
+        tmp_path / "child.ready",
+        tmp_path / "child.terminated",
+    )
+    executable = tmp_path / "agy"
+    child_code = (
+        "import os,signal,time\n"
+        f"def done(*_):\n    open({str(terminated)!r}, 'w').write('done')\n    os._exit(0)\n"
+        "signal.signal(signal.SIGTERM, done)\n"
+        f"open({str(child_ready)!r}, 'w').write('ready')\n"
+        "time.sleep(60)"
+    )
+    fake_agy(
+        executable,
+        _body(),
+        "import subprocess\n"
+        f"subprocess.Popen([sys.executable, '-c', {child_code!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        f"while not os.path.exists({str(child_ready)!r}): time.sleep(0.01)\n"
+        f"open({str(ready)!r}, 'w').write('ready')\n"
+        "time.sleep(60)",
+    )
     env = dict(os.environ, XDG_STATE_HOME=str(state))
     process = subprocess.Popen(
         [
@@ -187,6 +223,7 @@ def test_signal_interrupts_without_writing_snapshot(tmp_path, signum, expected):
     assert stdout == b""
     assert stderr.decode().strip() == "antigravity: coleta interrompida"
     assert not (state / "metreo/antigravity/snapshot.json").exists()
+    assert terminated.exists()
 
 
 def test_timeout_kills_process_group_and_records_timeout(tmp_path, monkeypatch):
@@ -218,6 +255,10 @@ def test_timeout_kills_process_group_and_records_timeout(tmp_path, monkeypatch):
     snapshot = load_snapshot(state / "metreo/antigravity/snapshot.json", Harness.ANTIGRAVITY)
     assert snapshot is not None and snapshot.failure_reason is FailureReason.TIMEOUT
     assert terminated.exists()
+    from metreo.storage import files
+
+    with files.locked(state / "metreo/antigravity/collect.lock", time.monotonic() + 0.1):
+        pass
     pid = int(child_pid.read_text())
     try:
         os.kill(pid, 0)
@@ -413,6 +454,49 @@ def test_success_then_failure_preserves_metrics_then_success_refreshes(tmp_path,
     assert restored.metrics[0].remaining_percent == 50
 
 
+@pytest.mark.parametrize(
+    "mode, reason",
+    [
+        ("timeout", FailureReason.TIMEOUT),
+        ("invalid", FailureReason.INVALID_RESPONSE),
+        ("drift", FailureReason.SCHEMA_DRIFT),
+    ],
+)
+def test_timeout_invalid_and_drift_preserve_last_success(tmp_path, monkeypatch, mode, reason):
+    from datetime import UTC, datetime, timedelta
+
+    from metreo.collectors import antigravity as collector
+    from metreo.interfaces.cli import antigravity as command
+
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    time_now = [datetime(2026, 1, 1, tzinfo=UTC)]
+
+    def clock():
+        return time_now[0]
+
+    valid = tmp_path / "valid"
+    fake_agy(valid, _body(0.5))
+    assert command.collect(str(valid), True, now=clock) == 0
+    previous = load_snapshot(state / "metreo/antigravity/snapshot.json", Harness.ANTIGRAVITY)
+    failed = tmp_path / "failed"
+    if mode == "timeout":
+        monkeypatch.setattr(collector, "TIMEOUT", 0.1)
+        fake_agy(failed, _body(), "time.sleep(60)")
+    elif mode == "invalid":
+        fake_agy(failed, "{invalid")
+    else:
+        fake_agy(failed, json.dumps({"status": "SUCCESS"}))
+    time_now[0] += timedelta(seconds=1)
+    assert command.collect(str(failed), True, now=clock) == 1
+    current = load_snapshot(state / "metreo/antigravity/snapshot.json", Harness.ANTIGRAVITY)
+    assert current.failure_reason is reason
+    assert current.last_success_at == previous.last_success_at
+    assert current.metrics[0].remaining_percent == previous.metrics[0].remaining_percent
+    assert current.metrics[0].observed_at == previous.metrics[0].observed_at
+    assert current.metrics[0].availability.value == "unavailable"
+
+
 def test_success_interval_boundaries_and_force(tmp_path, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
@@ -519,6 +603,7 @@ def test_absent_and_missing_listed_series_keep_previous_value_unavailable(tmp_pa
 
 def test_collection_lock_is_nonblocking_and_snapshot_lock_is_bounded(tmp_path, monkeypatch, capsys):
     import time
+    from contextlib import contextmanager
     from datetime import UTC, datetime
 
     from metreo.storage import files
@@ -533,12 +618,21 @@ def test_collection_lock_is_nonblocking_and_snapshot_lock_is_bounded(tmp_path, m
     # An occupied short snapshot lock returns a fixed state error without starting agy.
     import metreo.interfaces.cli.antigravity as command
 
-    monkeypatch.setattr(command, "LOCK_SECONDS", 0)
-    assert command.LOCK_SECONDS <= 5
+    real_locked = files.locked
+    assert command.LOCK_SECONDS == 5
+
+    @contextmanager
+    def lock_with_busy_snapshot(path, deadline):
+        if path == directory / "snapshot.lock":
+            assert 4.9 <= deadline - time.monotonic() <= 5.1
+            raise files.LockTimeout
+        with real_locked(path, deadline):
+            yield
+
+    monkeypatch.setattr(files, "locked", lock_with_busy_snapshot)
     executable = tmp_path / "agy"
     fake_agy(executable, _body())
-    with files.locked(directory / "snapshot.lock", time.monotonic() + 1):
-        assert command.collect(str(executable), True, now=lambda: datetime.now(UTC)) == 1
+    assert command.collect(str(executable), True, now=lambda: datetime.now(UTC)) == 1
     assert "não foi possível acessar o estado" in capsys.readouterr().err
 
 
@@ -605,3 +699,10 @@ def test_atomic_write_removes_leftovers_and_other_harness_state_is_unchanged(tmp
     assert codex_path.read_bytes() == original
     assert not (agy_dir / f"{files.TEMP_PREFIX}orphan").exists()
     assert (agy_dir / "snapshot.json").exists()
+    invalid = tmp_path / "invalid"
+    fake_agy(invalid, "{invalid")
+    assert main(["antigravity", "collect", "--agy", str(invalid), "--force"]) == 1
+    assert codex_path.read_bytes() == original
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert main(["antigravity", "collect", "--force"]) == 1
+    assert codex_path.read_bytes() == original
