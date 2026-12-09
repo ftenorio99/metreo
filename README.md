@@ -12,6 +12,14 @@ coletas em andamento antes de mover o arquivo danificado. A geração anterior n
 reconstituída pelo histórico. Depois disso, o harness pode iniciar um estado novo. Guarde
 o arquivo movido em local privado para análise ou recuperação manual.
 
+O histórico usa uma chave local protegida pelo Secret Service. Se o cofre estiver
+indisponível, suas operações falham sem alterar o histórico. Guarde um backup seguro do
+cofre: sem a chave original não é possível associar as séries antigas a novas leituras.
+Para iniciar um histórico novo após perda da chave, pare os escritores, mova os arquivos
+`history.json` de todos os harnesses e `history-key.json` para fora do diretório de estado,
+corrija o acesso ao cofre e reinicie a aplicação. O histórico arquivado depende da chave
+original para voltar a ser consultado.
+
 **AI Resource Intelligence**
 
 Produto independente, *local-first* e focado em Linux (Ubuntu/GNOME) voltado ao monitoramento, mensuração e inteligência de consumo de recursos de inteligência artificial.

@@ -137,3 +137,31 @@ def test_store_and_clear_failures(tool):
     tool.setup(sleep=10)
     with pytest.raises(secret_store.SecretStoreUnavailable):
         secret_store.clear(ATTRS, environ=environ(tool), timeout=0.5)
+
+
+def test_strict_lookup_distinguishes_absence_failure_and_value(tool):
+    tool.setup(code=1)
+    assert secret_store.lookup_strict(ATTRS, environ=environ(tool)) is None
+    tool.setup(stdout=b"a" * 64, code=0)
+    assert secret_store.lookup_strict(ATTRS, environ=environ(tool)) == "a" * 64
+    tool.setup(code=2)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.lookup_strict(ATTRS, environ=environ(tool))
+    tool.setup(stdout=b"", code=0)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.lookup_strict(ATTRS, environ=environ(tool))
+
+
+def test_strict_lookup_sanitizes_stderr_and_never_treats_error_as_absent(tmp_path):
+    import sys
+
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    executable = directory / "secret-tool"
+    executable.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stderr.write('synthetic-secret')\nsys.exit(1)\n"
+    )
+    executable.chmod(0o700)
+    with pytest.raises(secret_store.SecretStoreError) as error:
+        secret_store.lookup_strict(ATTRS, environ={"PATH": str(directory)})
+    assert "synthetic-secret" not in str(error.value)

@@ -41,7 +41,7 @@ def sanitize_io(function):
     return wrapped
 
 
-def read_entries(path: Path) -> list:
+def read_entries(path: Path, *, key_check: str | None = None) -> list:
     try:
         with path.open("rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
@@ -53,11 +53,17 @@ def read_entries(path: Path) -> list:
         doc = json.loads(raw.decode("utf-8"))
         if (
             not isinstance(doc, dict)
-            or set(doc) != {"schema_version", "entries"}
+            or set(doc)
+            != (
+                {"schema_version", "entries", "key_check"}
+                if key_check
+                else {"schema_version", "entries"}
+            )
             or type(doc["schema_version"]) is not int
             or doc["schema_version"] != 1
             or not isinstance(doc["entries"], list)
             or len(doc["entries"]) > MAX_ENTRIES
+            or (key_check is not None and doc["key_check"] != key_check)
         ):
             raise ValueError
         return doc["entries"]
@@ -65,8 +71,11 @@ def read_entries(path: Path) -> list:
         raise CorruptState("estado inválido") from None
 
 
-def write_entries(path: Path, entries: list) -> None:
-    raw = (json.dumps({"schema_version": 1, "entries": entries}, ensure_ascii=True) + "\n").encode()
+def write_entries(path: Path, entries: list, *, key_check: str | None = None) -> None:
+    doc = {"schema_version": 1, "entries": entries}
+    if key_check is not None:
+        doc["key_check"] = key_check
+    raw = (json.dumps(doc, ensure_ascii=True) + "\n").encode()
     if len(raw) > MAX_BYTES:
         raise StorageLimit("limite de armazenamento atingido")
     prefix = f".metreo-{path.stem}-tmp-"

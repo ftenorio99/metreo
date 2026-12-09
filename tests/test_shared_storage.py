@@ -18,7 +18,7 @@ from metreo.core.snapshot import (
     Source,
     WindowKind,
 )
-from metreo.storage import dedup, history, records
+from metreo.storage import dedup, history, history_key, records, secret_store
 from metreo.storage.snapshots import load_snapshot, load_snapshot_strict
 
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
@@ -46,7 +46,21 @@ def metric(at=NOW, value=50):
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    vault = tmp_path / "fake-vault"
+
+    def lookup(attributes, *, environ):
+        return vault.read_text() if vault.exists() else None
+
+    def store(attributes, label, secret, *, environ):
+        vault.write_text(secret)
+
+    monkeypatch.setattr(secret_store, "lookup_strict", lookup)
+    monkeypatch.setattr(secret_store, "store", store)
     return tmp_path / "metreo"
+
+
+def pseudonym(metric_value):
+    return replace(metric_value, identity=history.pseudonymize_identity(metric_value.identity))
 
 
 def _claim_worker(queue):
@@ -58,7 +72,7 @@ def test_history_idempotence_conflict_and_retention(state):
     boundary = metric(NOW - timedelta(days=30))
     new = metric()
     history.append_history(Harness.CODEX_CLI, (old, boundary, new), NOW)
-    assert history.read_history(Harness.CODEX_CLI, NOW) == (boundary, new)
+    assert history.read_history(Harness.CODEX_CLI, NOW) == (pseudonym(boundary), pseudonym(new))
     path = state / "codex_cli/history.json"
     before = path.read_bytes()
     history.append_history(Harness.CODEX_CLI, (new,), NOW)
@@ -103,8 +117,8 @@ def test_corruption_is_sanitized_and_preserved(state):
 
 
 def test_history_rejects_unknown_and_conflicting_schema(state):
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
     directory = state / "codex_cli"
-    directory.mkdir(parents=True)
     path = directory / "history.json"
     path.write_text(json.dumps({"schema_version": 2, "entries": []}))
     before = path.read_bytes()
@@ -139,8 +153,8 @@ def test_limits_apply_without_losing_active_identifiers(state, monkeypatch):
         NOW,
     )
     assert history.read_history(Harness.CODEX_CLI, NOW) == (
-        metric(NOW - timedelta(seconds=1)),
-        metric(),
+        pseudonym(metric(NOW - timedelta(seconds=1))),
+        pseudonym(metric()),
     )
 
 
@@ -206,7 +220,7 @@ def test_history_identity_separates_accounts_and_rejects_wrong_harness(state):
     one = metric()
     other = replace(one, identity=replace(one.identity, account="account-2"))
     history.append_history(Harness.CODEX_CLI, (one, other), NOW)
-    assert set(history.read_history(Harness.CODEX_CLI, NOW)) == {one, other}
+    assert set(history.read_history(Harness.CODEX_CLI, NOW)) == {pseudonym(one), pseudonym(other)}
     with pytest.raises(ValueError):
         history.append_history(Harness.ANTIGRAVITY, (one,), NOW)
 
@@ -323,7 +337,7 @@ def test_snapshot_cleanup_during_history_write_preserves_both(state, monkeypatch
         thread.join(5)
     assert not thread.is_alive()
     assert not errors
-    assert history.read_history(Harness.CODEX_CLI, NOW) == (metric(),)
+    assert history.read_history(Harness.CODEX_CLI, NOW) == (pseudonym(metric()),)
     assert (directory / "snapshot.json").read_bytes() == b"snapshot"
 
 
@@ -345,3 +359,176 @@ def test_lock_does_not_retry_at_deadline(tmp_path, monkeypatch):
         with files.locked(tmp_path / "lock", 5.0):
             pytest.fail("a trava foi concedida no prazo esgotado")
     assert len(attempts) == 1
+
+
+def test_pseudonymized_secret_fields_and_both_query_paths(state):
+    original = metric()
+    secret_account = "synthetic-secret-account"
+    secret_group = "synthetic-secret-group"
+    original = replace(
+        original,
+        identity=replace(original.identity, account=secret_account, limit_group=secret_group),
+    )
+    history.append_history(Harness.CODEX_CLI, (original,), NOW)
+    pseudo = history.pseudonymize_identity(original.identity)
+    assert pseudo.account != secret_account and pseudo.limit_group != secret_group
+    assert len(pseudo.account) == len(pseudo.limit_group) == 64
+    assert history.read_history(Harness.CODEX_CLI, NOW, original.identity) == (
+        replace(original, identity=pseudo),
+    )
+    assert history.read_history_by_pseudonym(Harness.CODEX_CLI, pseudo, NOW) == (
+        replace(original, identity=pseudo),
+    )
+    for path in state.rglob("*"):
+        if path.is_file():
+            assert secret_account.encode() not in path.read_bytes()
+            assert secret_group.encode() not in path.read_bytes()
+    assert pseudo == history.pseudonymize_identity(original.identity)
+    assert history.pseudonymize_identity(metric().identity).account is None
+
+
+def test_key_loss_or_divergence_preserves_existing_history(state, tmp_path):
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    path = state / "codex_cli/history.json"
+    original = path.read_bytes()
+    vault = tmp_path / "fake-vault"
+    key = vault.read_text()
+    vault.unlink()
+    with pytest.raises(history_key.HistoryKeyError):
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert not vault.exists()
+    assert path.read_bytes() == original
+    vault.write_text("a" * 64 if key != "a" * 64 else "b" * 64)
+    with pytest.raises(history_key.HistoryKeyError):
+        history.read_history(Harness.CODEX_CLI, NOW)
+    assert path.read_bytes() == original
+
+
+def test_empty_state_does_not_consult_vault_and_unavailability_preserves_data(state, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise secret_store.SecretStoreUnavailable("synthetic secret")
+
+    monkeypatch.setattr(secret_store, "lookup_strict", unavailable)
+    assert history.read_history(Harness.CODEX_CLI, NOW) == ()
+    with pytest.raises(history_key.HistoryKeyError) as error:
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert "synthetic secret" not in str(error.value)
+    assert not (state / "history-key.json").exists()
+    assert not (state / "codex_cli/history.json").exists()
+
+
+def test_missing_marker_with_history_does_not_create_key(state, tmp_path):
+    directory = state / "codex_cli"
+    directory.mkdir(parents=True)
+    path = directory / "history.json"
+    path.write_text("old contents")
+    with pytest.raises(history_key.HistoryKeyError):
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert path.read_text() == "old contents"
+    assert not (tmp_path / "fake-vault").exists()
+
+
+def _first_write_worker(index):
+    history.append_history(Harness.CODEX_CLI, (metric(NOW - timedelta(seconds=index)),), NOW)
+
+
+def test_concurrent_first_writes_share_one_key(state, tmp_path):
+    ctx = multiprocessing.get_context("fork")
+    processes = [ctx.Process(target=_first_write_worker, args=(i,)) for i in range(6)]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(10)
+        assert process.exitcode == 0
+    assert len((tmp_path / "fake-vault").read_text()) == 64
+    assert len(history.read_history(Harness.CODEX_CLI, NOW)) == 6
+
+
+def test_failed_marker_write_reuses_key_on_retry(state, tmp_path, monkeypatch):
+    from metreo.storage import files
+
+    original = files.write_atomic
+    failed = [False]
+
+    def fail_marker(path, data, **kwargs):
+        if path.name == "history-key.json" and not failed[0]:
+            failed[0] = True
+            raise OSError("marker failure")
+        return original(path, data, **kwargs)
+
+    monkeypatch.setattr(files, "write_atomic", fail_marker)
+    with pytest.raises(records.StorageError):
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    key = (tmp_path / "fake-vault").read_text()
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert (tmp_path / "fake-vault").read_text() == key
+    assert len(history.read_history(Harness.CODEX_CLI, NOW)) == 1
+
+
+def test_domains_separate_equal_values_and_filtered_query(state):
+    import hmac
+
+    original = metric()
+    shared = "same-value"
+    original = replace(
+        original, identity=replace(original.identity, account=shared, limit_group=shared)
+    )
+    history.append_history(Harness.CODEX_CLI, (original,), NOW)
+    pseudo = history.pseudonymize_identity(original.identity)
+    key = bytes.fromhex((state.parent / "fake-vault").read_text())
+    assert (
+        pseudo.account
+        == hmac.digest(key, b"metreo-history-v1\0account\0same-value", "sha256").hex()
+    )
+    assert (
+        pseudo.limit_group
+        == hmac.digest(key, b"metreo-history-v1\0limit_group\0same-value", "sha256").hex()
+    )
+    assert pseudo.account != pseudo.limit_group
+    different = replace(original.identity, account="different")
+    assert history.read_history(Harness.CODEX_CLI, NOW, different) == ()
+
+
+def test_history_envelope_key_mismatch_is_preserved(state):
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    path = state / "codex_cli/history.json"
+    doc = json.loads(path.read_text())
+    doc["key_check"] = "0" * 64
+    path.write_text(json.dumps(doc))
+    before = path.read_bytes()
+    with pytest.raises(records.CorruptState):
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert path.read_bytes() == before
+
+
+def test_invalid_key_is_not_replaced(state, tmp_path):
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    vault = tmp_path / "fake-vault"
+    vault.write_text("invalid")
+    path = state / "codex_cli/history.json"
+    before = path.read_bytes()
+    with pytest.raises(history_key.HistoryKeyError):
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert vault.read_text() == "invalid"
+    assert path.read_bytes() == before
+
+
+def test_store_failure_after_persisting_key_reuses_it(state, tmp_path, monkeypatch):
+    original = secret_store.store
+    first = [True]
+
+    def write_then_fail(*args, **kwargs):
+        original(*args, **kwargs)
+        if first[0]:
+            first[0] = False
+            raise secret_store.SecretStoreError("synthetic secret")
+
+    monkeypatch.setattr(secret_store, "store", write_then_fail)
+    with pytest.raises(history_key.HistoryKeyError) as error:
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert "synthetic secret" not in str(error.value)
+    key = (tmp_path / "fake-vault").read_text()
+    assert not (state / "history-key.json").exists()
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert (tmp_path / "fake-vault").read_text() == key
+    assert len(history.read_history(Harness.CODEX_CLI, NOW)) == 1
