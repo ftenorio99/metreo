@@ -64,6 +64,9 @@ def _classify_layer(target: str) -> str | None:
     if len(parts) == 1:
         return "metreo"
 
+    if parts[1] == "secret_store":
+        return "metreo"
+
     if parts[1] == "interfaces":
         if len(parts) == 2:
             return "metreo.interfaces"

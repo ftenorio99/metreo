@@ -137,3 +137,110 @@ def test_store_and_clear_failures(tool):
     tool.setup(sleep=10)
     with pytest.raises(secret_store.SecretStoreUnavailable):
         secret_store.clear(ATTRS, environ=environ(tool), timeout=0.5)
+
+
+def test_strict_lookup_distinguishes_absence_failure_and_value(tool, monkeypatch):
+    monkeypatch.setattr(secret_store, "_probe_absence", lambda *args: True)
+    tool.setup(code=1)
+    assert secret_store.lookup_strict(ATTRS, environ=environ(tool)) is None
+    tool.setup(stdout=b"a" * 64, code=0)
+    assert secret_store.lookup_strict(ATTRS, environ=environ(tool)) == "a" * 64
+    tool.setup(code=2)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.lookup_strict(ATTRS, environ=environ(tool))
+
+
+def test_strict_lookup_never_assumes_locked_item_is_absent(tool, monkeypatch):
+    tool.setup(code=1)
+    monkeypatch.setattr(secret_store, "_probe_absence", lambda *args: False)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.lookup_strict(ATTRS, environ=environ(tool))
+    tool.setup(stdout=b"", code=0)
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.lookup_strict(ATTRS, environ=environ(tool))
+
+
+def test_strict_lookup_sanitizes_stderr_and_never_treats_error_as_absent(tmp_path):
+    import sys
+
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    executable = directory / "secret-tool"
+    executable.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stderr.write('synthetic-secret')\nsys.exit(1)\n"
+    )
+    executable.chmod(0o700)
+    with pytest.raises(secret_store.SecretStoreError) as error:
+        secret_store.lookup_strict(ATTRS, environ={"PATH": str(directory)})
+    assert "synthetic-secret" not in str(error.value)
+
+
+def test_probe_failure_does_not_infer_absence(monkeypatch):
+    import subprocess
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("probe", 5)
+
+    monkeypatch.setattr(secret_store.subprocess, "run", timeout)
+    with pytest.raises(secret_store.SecretStoreUnavailable):
+        secret_store._probe_absence(ATTRS, {})
+
+
+@pytest.mark.parametrize(
+    ("state", "expected", "output"),
+    [
+        ("empty", 0, "absent\n"),
+        ("locked", 0, "present\n"),
+        ("unlocked", 0, "present\n"),
+        ("error", 2, ""),
+    ],
+)
+def test_probe_worker_identifies_locked_and_unlocked_items(
+    monkeypatch, capsys, state, expected, output
+):
+    import ctypes
+    from types import SimpleNamespace
+
+    class Function:
+        def __init__(self, callback):
+            self.callback = callback
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self.callback(*args)
+
+    def noop(*args):
+        return None
+
+    glib = SimpleNamespace(
+        g_hash_table_new=Function(lambda *args: 1),
+        g_hash_table_insert=Function(noop),
+        g_hash_table_unref=Function(noop),
+        g_strfreev=Function(noop),
+        g_error_free=Function(noop),
+        g_str_hash=ctypes.CFUNCTYPE(ctypes.c_uint, ctypes.c_void_p)(lambda ptr: 0),
+        g_str_equal=ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(
+            lambda left, right: 1
+        ),
+    )
+    obj = SimpleNamespace(g_object_unref=Function(noop))
+    item_array = (ctypes.c_char_p * 2)(b"/item", None)
+    char_array = ctypes.POINTER(ctypes.c_char_p)
+
+    def search(service, schema, attrs, cancel, unlocked, locked, error):
+        if state == "error":
+            return 0
+        if state in ("unlocked", "locked"):
+            target = unlocked if state == "unlocked" else locked
+            ctypes.cast(target, ctypes.POINTER(char_array))[0] = ctypes.cast(item_array, char_array)
+        return 1
+
+    lib = SimpleNamespace(
+        secret_service_get_sync=Function(lambda *args: 2),
+        secret_service_search_for_dbus_paths_sync=Function(search),
+    )
+    libs = {"libglib-2.0.so.0": glib, "libgobject-2.0.so.0": obj, "libsecret-1.so.0": lib}
+    monkeypatch.setattr(ctypes, "CDLL", lambda name: libs[name])
+    assert secret_store._probe_worker(ATTRS) == expected
+    assert capsys.readouterr().out == output

@@ -10,6 +10,7 @@ from metreo.core.serialization import from_dict, to_dict
 from metreo.core.snapshot import CollectorSnapshot, Harness
 
 from . import files
+from .records import CorruptState
 
 
 def load_snapshot(path: Path, harness: Harness) -> CollectorSnapshot | None:
@@ -18,14 +19,24 @@ def load_snapshot(path: Path, harness: Harness) -> CollectorSnapshot | None:
     Um erro do sistema operacional na leitura (ex.: permissão) é levantado.
     """
     try:
+        return load_snapshot_strict(path, harness)
+    except CorruptState:
+        return None
+
+
+def load_snapshot_strict(path: Path, harness: Harness) -> CollectorSnapshot | None:
+    """Distingue snapshot ausente de estado corrompido, sem divulgar conteúdo."""
+    try:
         data = path.read_bytes()
     except FileNotFoundError:
         return None
     try:
         snapshot = from_dict(json.loads(data.decode("utf-8")))
+        if snapshot.harness is not harness:
+            raise ValueError
+        return snapshot
     except ValueError, TypeError, KeyError, RecursionError:
-        return None
-    return snapshot if snapshot.harness is harness else None
+        raise CorruptState("snapshot inválido") from None
 
 
 def save_snapshot(path: Path, snapshot: CollectorSnapshot) -> None:

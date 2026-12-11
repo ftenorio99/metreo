@@ -42,6 +42,7 @@ def write_atomic(
     *,
     mode: int = 0o600,
     before_replace: Callable[[], None] | None = None,
+    temp_prefix: str = TEMP_PREFIX,
 ) -> None:
     """Grava por temporário no mesmo diretório, com `fsync`, e renomeia sobre `path`.
 
@@ -49,7 +50,7 @@ def write_atomic(
     `mode` só é aplicado logo antes de renomear.
     `before_replace` roda com o temporário já gravado; se levantar, `path` fica intacto.
     """
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=TEMP_PREFIX)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=temp_prefix)
     try:
         with os.fdopen(descriptor, "wb") as handle:
             os.fchmod(handle.fileno(), 0o600)  # a `umask` pode ter restringido mais
@@ -67,14 +68,14 @@ def write_atomic(
         raise
 
 
-def remove_leftovers(directory: Path) -> None:
+def remove_leftovers(directory: Path, *, prefix: str = TEMP_PREFIX) -> None:
     """Apaga temporários de execuções mortas. Chame com a trava que protege o diretório."""
-    for leftover in directory.glob(f"{TEMP_PREFIX}*"):
+    for leftover in directory.glob(f"{prefix}*"):
         leftover.unlink(missing_ok=True)
 
 
 @contextmanager
-def locked(path: Path, deadline: float) -> Iterator[None]:
+def locked(path: Path, deadline: float, *, strict_deadline: bool = False) -> Iterator[None]:
     """Trava exclusiva em um arquivo (criado se faltar) ou em um diretório existente.
 
     `deadline` é um instante de `time.monotonic()`. O arquivo de trava nunca é apagado.
@@ -86,7 +87,11 @@ def locked(path: Path, deadline: float) -> Iterator[None]:
     try:
         if not path.is_dir():
             os.fchmod(descriptor, 0o600)
+        first_attempt = True
         while True:
+            if (strict_deadline or not first_attempt) and time.monotonic() >= deadline:
+                raise LockTimeout("trava ocupada além do prazo")
+            first_attempt = False
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
