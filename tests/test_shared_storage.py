@@ -176,7 +176,9 @@ def test_atomic_failure_preserves_previous_file(state, monkeypatch):
     assert not list(path.parent.glob(f"{files.TEMP_PREFIX}*"))
 
 
-def test_oversized_file_and_future_dedup_record_are_rejected(state, monkeypatch):
+def test_oversized_file_is_rejected_and_future_dedup_record_survives_clock_regression(
+    state, monkeypatch
+):
     directory = state / "alerts"
     directory.mkdir(parents=True)
     path = directory / "dedup.json"
@@ -194,8 +196,8 @@ def test_oversized_file_and_future_dedup_record_are_rejected(state, monkeypatch)
             }
         )
     )
-    with pytest.raises(records.CorruptState):
-        dedup.claim("b" * 64, NOW)
+    assert dedup.claim("b" * 64, NOW) is True
+    assert dedup.claim("a" * 64, NOW) is False
 
 
 @pytest.mark.parametrize("command", ["codex", "antigravity", "opencode-go"])
@@ -313,6 +315,9 @@ def test_snapshot_cleanup_during_history_write_preserves_both(state, monkeypatch
     original = files.write_atomic
 
     def delayed_write(path, data, **kwargs):
+        if path.name != "history.json":
+            return original(path, data, **kwargs)
+
         def pause():
             ready.set()
             assert release.wait(5)
@@ -642,3 +647,54 @@ def test_expired_strict_lock_never_attempts_flock(tmp_path, monkeypatch):
         with files.locked(tmp_path / "lock", 5.0, strict_deadline=True):
             pytest.fail("trava concedida após o prazo")
     assert attempts == []
+
+
+def test_clock_regression_keeps_history_readable_and_writable(state):
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    earlier = NOW - timedelta(seconds=1)
+    assert history.read_history(Harness.CODEX_CLI, earlier) == ()
+    previous = metric(earlier - timedelta(seconds=1))
+    history.append_history(Harness.CODEX_CLI, (previous,), earlier)
+    assert history.read_history(Harness.CODEX_CLI, NOW) == (
+        pseudonym(previous),
+        pseudonym(metric()),
+    )
+
+
+def test_unavailable_vault_with_existing_history_preserves_data(state, monkeypatch):
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    path = state / "codex_cli/history.json"
+    marker = state / "history-key.json"
+    before = (path.read_bytes(), marker.read_bytes())
+    stores = []
+
+    def unavailable(*args, **kwargs):
+        raise secret_store.SecretStoreUnavailable("synthetic secret")
+
+    monkeypatch.setattr(secret_store, "lookup_strict", unavailable)
+    monkeypatch.setattr(secret_store, "store", lambda *args, **kwargs: stores.append(args))
+    for call in (
+        lambda: history.read_history(Harness.CODEX_CLI, NOW),
+        lambda: history.append_history(Harness.CODEX_CLI, (metric(NOW),), NOW),
+        lambda: history.pseudonymize_identity(metric().identity),
+    ):
+        with pytest.raises(history_key.HistoryKeyError) as error:
+            call()
+        assert "synthetic secret" not in str(error.value)
+    assert (path.read_bytes(), marker.read_bytes()) == before
+    assert stores == []
+
+
+def test_marker_without_history_and_missing_key_never_creates_key(state, tmp_path):
+    history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    (state / "codex_cli/history.json").unlink()
+    marker = state / "history-key.json"
+    before = marker.read_bytes()
+    (tmp_path / "fake-vault").unlink()
+    with pytest.raises(history_key.HistoryKeyError):
+        history.read_history(Harness.CODEX_CLI, NOW)
+    with pytest.raises(history_key.HistoryKeyError):
+        history.append_history(Harness.CODEX_CLI, (metric(),), NOW)
+    assert marker.read_bytes() == before
+    assert not (tmp_path / "fake-vault").exists()
+    assert not (state / "codex_cli/history.json").exists()

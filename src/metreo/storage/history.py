@@ -17,33 +17,35 @@ def _key(metric: QuotaMetric) -> tuple:
     return (identity.harness.value, identity.account or "", identity.limit_group, identity.window)
 
 
-def _validate(metric: QuotaMetric, harness: Harness, now: datetime) -> None:
+def _validate(metric: QuotaMetric, harness: Harness, now: datetime | None) -> None:
+    # Com now=None (entradas já gravadas), um horário posterior ao relógio atual não é
+    # corrupção: o relógio pode ter regredido (NTP, suspensão). Só a entrada é recusada.
     if (
         not isinstance(metric, QuotaMetric)
         or metric.identity.harness is not harness
         or not metric.has_value
         or metric.observed_at is None
-        or metric.observed_at > now
+        or (now is not None and metric.observed_at > now)
     ):
         raise ValueError("observação inválida")
 
 
-def _load(path, harness: Harness, now: datetime, key: bytes) -> list[QuotaMetric]:
+def _load(path, harness: Harness, key: bytes) -> list[QuotaMetric]:
     result = []
     seen = set()
     try:
         for entry in records.read_entries(path, key_check=history_key.fingerprint(key)):
             metric = _metric_from_dict(entry, harness)
-            _validate(metric, harness, now)
+            _validate(metric, harness, None)
             identity = metric.identity
             if _PSEUDONYM.fullmatch(identity.limit_group) is None or (
                 identity.account is not None and _PSEUDONYM.fullmatch(identity.account) is None
             ):
                 raise ValueError
-            key = (_key(metric), metric.observed_at)
-            if key in seen:
+            entry_key = (_key(metric), metric.observed_at)
+            if entry_key in seen:
                 raise ValueError
-            seen.add(key)
+            seen.add(entry_key)
             result.append(metric)
     except ValueError, TypeError, KeyError, OverflowError:
         raise records.CorruptState("histórico inválido") from None
@@ -76,8 +78,8 @@ def read_history(
     pseudonym = None if identity is None else history_key.pseudonymize(identity, key)
     return tuple(
         m
-        for m in _load(path, harness, now, key)
-        if m.observed_at >= now - records.RETENTION
+        for m in _load(path, harness, key)
+        if now - records.RETENTION <= m.observed_at <= now
         and (pseudonym is None or m.identity.series_key == pseudonym.series_key)
     )
 
@@ -109,7 +111,7 @@ def append_history(harness: Harness, metrics: tuple[QuotaMetric, ...], now: date
     files.ensure_private_dir(directory)
     with records.lock(directory / "history.lock"):
         path = directory / "history.json"
-        previous = _load(path, harness, now, key)
+        previous = _load(path, harness, key)
         by_key = {(_key(m), m.observed_at): m for m in previous}
         for metric in pseudonyms:
             entry_key = (_key(metric), metric.observed_at)

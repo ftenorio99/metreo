@@ -28,7 +28,9 @@ def claim(event_id: str, now: datetime) -> bool:
                 if not isinstance(identifier, str) or _ID.fullmatch(identifier) is None:
                     raise ValueError
                 moment = to_utc(datetime.fromisoformat(entry["at"]), "at")
-                if identifier in found or moment > now:
+                # Um instante gravado posterior a now indica relógio que regrediu, não
+                # corrupção: o identificador continua reivindicado.
+                if identifier in found:
                     raise ValueError
                 found[identifier] = moment
         except TypeError, ValueError, OverflowError:
