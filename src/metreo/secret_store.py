@@ -246,7 +246,7 @@ def _probe_absence(attributes: Sequence[str], environ: Mapping[str, str]) -> boo
 
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "metreo.secret_store", "probe", *attributes],
+            [sys.executable, "-P", "-m", "metreo.secret_store", "probe", *attributes],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
