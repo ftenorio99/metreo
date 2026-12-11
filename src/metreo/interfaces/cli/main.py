@@ -6,12 +6,23 @@ from collections.abc import Sequence
 from metreo import __version__
 from metreo.interfaces.cli import antigravity, claude, codex, opencode_go
 
+_EXAMPLES = """\
+Exemplos:
+  metreo claude install       passa a statusLine do Claude Code pelo METREO
+  metreo codex collect        coleta a franquia do Codex CLI
+  metreo antigravity collect  coleta a franquia do Antigravity
+  metreo opencode-go collect  coleta a franquia do OpenCode Go
+"""
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Cria o parser de argumentos da CLI."""
     parser = argparse.ArgumentParser(
         prog="metreo",
         description="METREO — AI Resource Intelligence",
+        epilog=_EXAMPLES,
+        # Preserva as quebras de linha do bloco de exemplos.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--version",
