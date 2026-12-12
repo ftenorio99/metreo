@@ -1,0 +1,95 @@
+# Segredos e dependências vulneráveis em todo PR. Modelo da Fábrica
+# (plugin/skills/setup/seguranca.yml no fabrica-claude-code): mude lá e copie de novo.
+# Fica fora do ci.yml para uma falha aqui não mexer em quem depende do workflow CI.
+name: Segurança
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seguranca-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # No PR, só os commits dele; no push da main, o histórico inteiro. Um falso
+  # positivo se resolve com a impressão digital dele no .gitleaksignore.
+  segredos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      COMMITS: ${{ github.event_name == 'pull_request' && 'HEAD^1..HEAD' || '--full-history HEAD' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Instalar o gitleaks
+        run: |
+          arquivo="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl -fsSL -o "$arquivo" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $arquivo" | sha256sum -c -
+          tar -xzf "$arquivo" -C "$RUNNER_TEMP" gitleaks
+      - name: Procurar segredos
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose --log-opts="$COMMITS" .'
+
+  # Compara o lockfile do PR com o da main e só acusa vulnerabilidade nova. O
+  # OSV-Scanner envia nome e versão dos pacotes à api.osv.dev. Para aceitar uma
+  # vulnerabilidade, use o osv-scanner.toml ao lado do lockfile, com o motivo.
+  dependencias:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OSV_VERSION: 2.7.1
+      OSV_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Instalar o OSV-Scanner
+        run: |
+          arquivo="$RUNNER_TEMP/osv-scanner"
+          curl -fsSL -o "$arquivo" "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SHA256}  $arquivo" | sha256sum -c -
+          chmod +x "$arquivo"
+      # HEAD é o merge do PR com a main, e HEAD^1 é a main.
+      - name: Comparar vulnerabilidades com a main
+        run: |
+          set -euo pipefail
+          listar() {
+            local codigo=0
+            "$RUNNER_TEMP/osv-scanner" scan source --format json --lockfile "$1" > "$RUNNER_TEMP/osv.json" || codigo=$?
+            case $codigo in
+              0 | 1) jq -r '.results[]?.packages[]? | .package as $p | .vulnerabilities[]? | "\($p.name) \(.id)"' "$RUNNER_TEMP/osv.json" | sort -u ;;
+              128) ;; # lockfile sem pacotes
+              *) echo "::error::o OSV-Scanner falhou com o código $codigo em $1" >&2; return 1 ;;
+            esac
+          }
+          git diff --name-only --diff-filter=d HEAD^1 HEAD -- ':(glob)**/pnpm-lock.yaml' ':(glob)**/package-lock.json' ':(glob)**/uv.lock' > "$RUNNER_TEMP/lockfiles"
+          falhou=0
+          while IFS= read -r lockfile; do
+            echo "Conferindo $lockfile"
+            antes="$RUNNER_TEMP/main/$lockfile"
+            mkdir -p "$(dirname "$antes")"
+            : > "$RUNNER_TEMP/antes"
+            if git cat-file -e "HEAD^1:$lockfile" 2> /dev/null; then
+              git show "HEAD^1:$lockfile" > "$antes"
+              listar "$antes" > "$RUNNER_TEMP/antes"
+            fi
+            listar "$PWD/$lockfile" > "$RUNNER_TEMP/depois"
+            comm -13 "$RUNNER_TEMP/antes" "$RUNNER_TEMP/depois" > "$RUNNER_TEMP/novas"
+            while read -r pacote id; do
+              echo "::error file=$lockfile::$pacote traz uma vulnerabilidade nova: https://osv.dev/$id"
+              falhou=1
+            done < "$RUNNER_TEMP/novas"
+          done < "$RUNNER_TEMP/lockfiles"
+          [ "$falhou" = 1 ] || echo "Nenhuma vulnerabilidade nova."
+          exit "$falhou"
