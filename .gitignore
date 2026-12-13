@@ -17,3 +17,6 @@ build/
 .env
 .env.*
 !.env.example
+
+# worktrees do Claude Code
+.claude/worktrees/
