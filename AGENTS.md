@@ -1,18 +1,13 @@
 # AGENTS.md
 
-Regras deste projeto para os agentes de código (Claude Code, OpenCode, Antigravity). Base mantida no repositório `fabrica` (`templates/AGENTS.md`); ajustes específicos do projeto ficam na seção "Projeto", no fim do arquivo. Num projeto Next.js, o `next dev` mantém neste arquivo um bloco entre `<!-- BEGIN:nextjs-agent-rules -->` e `<!-- END:nextjs-agent-rules -->`: deixe as regras da fábrica fora dele.
+Regras deste projeto para os agentes de código. Ajustes específicos do projeto ficam na seção "Projeto", no fim do arquivo. Num projeto Next.js, o `next dev` mantém neste arquivo um bloco entre `<!-- BEGIN:nextjs-agent-rules -->` e `<!-- END:nextjs-agent-rules -->`: deixe as regras da fábrica fora dele.
 
 ## Fluxo da fábrica
-Toda tarefa segue o mesmo loop, com duas aprovações humanas: a spec antes de qualquer código e o PR antes do merge.
+O ciclo da issue roda pela Fábrica nativa do Claude Code (plugin `fabrica-cc`, repositório `fabrica-claude-code`), com os passos no `CLAUDE.md`. O ciclo completo tem duas aprovações humanas, a spec antes de qualquer código e o PR antes do merge; a trilha leve, para issue clara e não sensível, tem só a do PR. Sem `spec-aprovada` aplicada pelo usuário, ou `trilha-leve` aplicada pela triagem, não escreva código para a issue.
 
-1. Issue com a label `agente` → triagem (`/fabrica:triagem`). Se faltar informação: perguntas na issue + `precisa-info`.
-2. Spec em `specs/SPEC-<nº>.md` com critérios de aceite (`/fabrica:spec`), gravada na branch da issue → `spec-pronta`. A implementação continua na mesma branch, e spec e código chegam juntos no PR. Numa issue pequena e sem ambiguidade (atalho), a própria triagem publica uma spec curta no comentário dela e aplica `spec-pronta`, sem `/fabrica:spec`.
-3. O usuário aplica `spec-aprovada`. Sem essa label, não escreva código para a issue.
-4. Implementação (`/fabrica:implementar`) com `make test` e `make lint` verdes. Falhou duas vezes → pare e reporte na issue.
-5. Revisão técnica independente com o recurso nativo do harness, contra a spec aprovada (`/fabrica:revisar`) → PR com `Fixes #<nº>` → `pronto-revisao`.
-6. O usuário revisa e aprova o merge.
+A Fábrica anterior (plugin `fabrica`, skills `/fabrica:*`) está aposentada: não a use neste repositório, porque as duas gerações usam as mesmas labels.
 
-Documentos: `docs/prd.md` (produto), `specs/` (uma spec por issue), `docs/adr/` (decisões de arquitetura).
+Documentos: `docs/prd.md` (produto) e `docs/adr/` (decisões de arquitetura). As specs ficam nos comentários das issues; `specs/` guarda as da Fábrica anterior.
 
 ## Idioma
 - Código em **inglês**: nomes de variáveis, funções, classes, arquivos e pastas.
@@ -29,7 +24,7 @@ Documentos: `docs/prd.md` (produto), `specs/` (uma spec por issue), `docs/adr/` 
 ## Segredos
 - Nunca commitar credenciais, tokens ou `.env`. Versione um `.env.example` sem valores reais.
 - `.env`, `.env.local`, `.env.development` e `.env.test` só têm valores de dev ou de homologação: o agente os lê. Os segredos de produção ficam no provedor (os secrets do deploy), nunca na máquina.
-- Os hosts e os literais de produção (prefixos de chave, nomes de variáveis) ficam listados em `.fabrica/producao.txt`. As etapas de agente não rodam comando que os cite. No modo `sbx` de `.fabrica/isolamento.txt`, a política de rede da VM também não libera esses hosts.
+- Os hosts e os literais de produção (prefixos de chave, nomes de variáveis) ficam listados em `.fabrica/producao.txt`. As etapas de agente não rodam comando que os cite.
 - Antes de cada commit, revise o que está em stage (`git diff --staged`).
 
 ## Versões e dependências

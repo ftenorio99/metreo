@@ -4,7 +4,7 @@
 As regras do projeto estão no `AGENTS.md`, importado acima. Este arquivo guarda só o que é do Claude Code, e vale sobre o `AGENTS.md` onde os dois diferem.
 
 ### Fluxo da fábrica no Claude Code
-No Claude Code, o ciclo da issue roda pela Fábrica nativa (plugin `fabrica-cc`, repositório `fabrica-claude-code`), no lugar da seção "Fluxo da fábrica" do `AGENTS.md`. O ciclo completo tem duas aprovações humanas, a spec antes de qualquer código e o PR antes do merge; a trilha leve, para issue clara e não sensível, tem só a do PR. `/fabrica-cc:status <nº>` mostra em que ponto a issue está, e `/fabrica-cc:avancar <nº>` roda as etapas até o próximo portão.
+No Claude Code, o ciclo da issue roda pela Fábrica nativa (plugin `fabrica-cc`, repositório `fabrica-claude-code`); os passos abaixo detalham a seção "Fluxo da fábrica" do `AGENTS.md`. O ciclo completo tem duas aprovações humanas, a spec antes de qualquer código e o PR antes do merge; a trilha leve, para issue clara e não sensível, tem só a do PR. `/fabrica-cc:status <nº>` mostra em que ponto a issue está, e `/fabrica-cc:avancar <nº>` roda as etapas até o próximo portão.
 
 1. Issue com a label `agente` → `/fabrica-cc:triagem <nº>`. Se faltar informação: perguntas na issue + `precisa-info`. Numa issue `P` ou `M` clara e não sensível, a triagem publica uma spec curta e aplica `trilha-leve`, e o fluxo segue direto para o passo 4.
 2. `/fabrica-cc:spec <nº>`: a spec, com critérios de aceite, vai num comentário da issue que começa com `<!-- fabrica-cc:spec -->` → `spec-pronta`. As specs novas não vão para `specs/`, que guarda as da Fábrica anterior.
