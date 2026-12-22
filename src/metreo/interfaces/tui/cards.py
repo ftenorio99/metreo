@@ -8,14 +8,17 @@ from datetime import datetime
 from metreo.core.bottleneck import has_renewed, most_restrictive
 from metreo.core.presentation import (
     EMPTY_MARKS,
+    FAILURE_TEXTS,
     FIRST_READ_COMMANDS,
     NEVER_COLLECTED,
     READ_ERROR_TEXTS,
+    SOURCE_TEXTS,
     STATE_TEXTS,
     format_duration,
     format_local,
     format_percent,
     metric_marks,
+    window_marks,
 )
 from metreo.core.snapshot import CollectorSnapshot, CollectorStatus, Harness, QuotaMetric
 from metreo.storage.snapshots import SnapshotRead
@@ -24,6 +27,29 @@ COLLECTING = "coletando…"
 RESTRICTIVE = "mais restritiva"
 _SEPARATOR = " · "
 _INDENT = "  "
+
+# Símbolos de uma coluna: o estado se lê sem depender de cor.
+STATE_SYMBOLS = {
+    CollectorStatus.OK: "●",
+    CollectorStatus.WAITING: "◌",
+    CollectorStatus.FAILED: "✗",
+    CollectorStatus.ABSENT: "∅",
+    CollectorStatus.DISABLED: "⊘",
+}
+NEVER_COLLECTED_SYMBOL = "○"
+READ_ERROR_SYMBOL = "!"
+MARK_SYMBOLS = {
+    "bloqueado": "■",
+    "bloqueio desconhecido": "□",
+    "falha": STATE_SYMBOLS[CollectorStatus.FAILED],
+    "ausente": STATE_SYMBOLS[CollectorStatus.ABSENT],
+    "indisponível": "×",
+    "aguardando": STATE_SYMBOLS[CollectorStatus.WAITING],
+    "antigo": "◷",
+    "estimado": "≈",
+    "parcial": "◐",
+    "completude desconhecida": "?",
+}
 
 
 @dataclass(frozen=True)
@@ -52,6 +78,29 @@ def _pack(pieces: Iterable[str], width: int, indent: str = "") -> list[str]:
     return lines
 
 
+def _marked(marks: Iterable[str]) -> list[str]:
+    return [f"{MARK_SYMBOLS[mark]} {mark}" for mark in marks]
+
+
+def _field(label: str, value: str, width: int) -> list[str]:
+    """`rótulo: valor`; sem espaço, o valor desce inteiro para a linha de baixo."""
+    line = f"{label}: {value}"
+    return [line] if len(line) <= width else [f"{label}:", _INDENT + value]
+
+
+def _failure(snapshot: CollectorSnapshot, width: int) -> list[str]:
+    if snapshot.last_success_at is None:
+        lines = ["sem leitura válida"]
+    else:
+        success = format_local(snapshot.last_success_at)
+        lines = _field("última coleta bem-sucedida", success, width)
+    return [
+        *lines,
+        *_field("última tentativa", format_local(snapshot.last_attempt_at), width),
+        *_field("motivo", FAILURE_TEXTS[snapshot.failure_reason], width),
+    ]
+
+
 def _renewal(metric: QuotaMetric, now: datetime) -> list[str]:
     resets_at = metric.identity.resets_at
     if resets_at is None:
@@ -72,13 +121,13 @@ def _highlight(snapshot: CollectorSnapshot, now: datetime, width: int) -> str:
     metric = most_restrictive(snapshot.metrics, now)
     if metric is None:
         mark = EMPTY_MARKS.get(snapshot.status)
-        pieces = ["--"] if mark is None else ["--", mark]
+        pieces = ["--", *_marked([] if mark is None else [mark])]
     else:
         pieces = [
             format_percent(metric.remaining_percent, metric.precision),
             _window_label(metric),
             *_renewal(metric, now),
-            *metric_marks(snapshot, metric, now),
+            *_marked(metric_marks(snapshot, metric, now)),
         ]
     return "\n".join(_pack(pieces, width))
 
@@ -98,7 +147,7 @@ def _window_lines(
     details = _renewal(metric, now)
     if restrictive:
         details.append(RESTRICTIVE)
-    details.extend(metric_marks(snapshot, metric, now))
+    details.extend(_marked(window_marks(snapshot, metric, now)))
     return [" ".join(head), *_pack(details, width, _INDENT)]
 
 
@@ -126,21 +175,25 @@ def card_text(
     bar_cells: int,
     collecting: bool = False,
 ) -> CardText:
-    """Destaque do gargalo e, abaixo, o estado e todas as janelas."""
+    """Destaque do gargalo e, abaixo, o estado, a procedência e todas as janelas."""
     body = [COLLECTING] if collecting else []
     snapshot = read.snapshot
     if snapshot is None:
         # Sem snapshot não há candidata a gargalo: o destaque é `--`.
         if read.error is not None:
-            message = [READ_ERROR_TEXTS[read.error]]
+            message = [f"{READ_ERROR_SYMBOL} {READ_ERROR_TEXTS[read.error]}"]
         else:
-            message = [NEVER_COLLECTED, f"rode `{FIRST_READ_COMMANDS[harness]}`"]
+            message = [
+                f"{NEVER_COLLECTED_SYMBOL} {NEVER_COLLECTED}",
+                f"rode `{FIRST_READ_COMMANDS[harness]}`",
+            ]
         return CardText("--", "\n".join(message + body))
-    if snapshot.status is not CollectorStatus.OK:
-        body.append(STATE_TEXTS[snapshot.status])
+    body.append(f"{STATE_SYMBOLS[snapshot.status]} {STATE_TEXTS[snapshot.status]}")
+    body.extend(_field("fonte", SOURCE_TEXTS[harness], width))
+    if snapshot.status is CollectorStatus.FAILED:
+        body.extend(_failure(snapshot, width))
     windows = _windows(snapshot, now, width, bar_cells)
     if windows:
-        if body:
-            body.append("")
+        body.append("")
         body.extend(windows)
     return CardText(_highlight(snapshot, now, width), "\n".join(body))
