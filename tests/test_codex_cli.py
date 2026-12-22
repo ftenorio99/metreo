@@ -620,13 +620,18 @@ def test_ca19_two_simultaneous_collections_start_one_app_server(env):
 
 # CA20 ------------------------------------------------------------------------------------
 
+CORRUPT = (
+    "codex: codex_cli/snapshot.json está corrompido ou é de outra versão e foi preservado; "
+    'veja "Recuperação de estado local" no README\n'
+)
+
 
 @pytest.mark.parametrize(
     "content",
     ["corrompido", "versao-desconhecida", "outro-harness"],
 )
 def test_ca20_unreadable_snapshot_is_preserved(env, content):
-    env.fake(standard())
+    fake = env.fake(standard())
     assert env.run("--force")[0] == 0
     data = env.snapshot()
     if content == "corrompido":
@@ -636,8 +641,17 @@ def test_ca20_unreadable_snapshot_is_preserved(env, content):
     else:
         replacement = json.dumps(data | {"harness": "claude_code", "metrics": []}).encode()
     env.snapshot_path.write_bytes(replacement)
-    assert env.run()[0] == 1
+    queries = fake.pids()
+    assert env.run("--force") == (1, "", CORRUPT)
+    assert fake.pids() == queries
     assert env.snapshot_path.read_bytes() == replacement
+
+
+def test_ca20_snapshot_corrupted_during_the_query_is_preserved(env):
+    fake = env.fake("open('snapshot.json', 'w').write('{quebrado')\n" + standard())
+    assert env.run("--force") == (1, "", CORRUPT)
+    assert fake.pids() != []
+    assert env.snapshot_path.read_bytes() == b"{quebrado"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignora a permissão de leitura")

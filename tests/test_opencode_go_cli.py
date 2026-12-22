@@ -49,6 +49,10 @@ NOT_REMOVED = "opencode-go: não foi possível remover a chave do cofre de segre
 NO_KEY = "opencode-go: nenhuma chave do METREO no cofre\n"
 REMOVED = "opencode-go: chave removida do cofre de segredos\n"
 CANCELLED = "opencode-go: operação cancelada\n"
+CORRUPT = (
+    "opencode-go: opencode_go/snapshot.json está corrompido ou é de outra versão e foi "
+    'preservado; veja "Recuperação de estado local" no README\n'
+)
 
 
 @pytest.fixture(autouse=True)
@@ -298,6 +302,7 @@ def test_ca7_store_output_above_limit(env):
 
 
 def test_ca8_key_status(env, no_http):
+    env.tool.setup()
     env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "abc")
     expected = "opencode-go: chave na variável METREO_OPENCODE_GO_API_KEY\n"
     assert env.run("key", "status") == (0, expected, "")
@@ -367,6 +372,7 @@ def test_ca13_key_problems(env, scenario, message):
     elif scenario == "store-error":
         env.tool.setup(code=1, stderr=SENTINEL.encode())
     elif scenario == "invalid":
+        env.tool.setup()
         env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "com espaço")
     with FakeServer(json_responder()) as server:
         assert env.collect(server.route) == (1, "", message)
@@ -437,10 +443,33 @@ def test_ca13_state_directory_unusable(env):
     assert server.requests == []
 
 
-def test_ca13_unknown_option_and_help(env):
+def test_ca13_unknown_option_and_missing_action(env):
     assert env.run("collect", "--nao-existe")[0] == 2
-    code, out, _ = env.run()
-    assert code == 0 and "collect" in out and "key" in out
+    code, out, err = env.run()
+    assert (code, out) == (2, "")
+    assert "collect" in err and "key" in err
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "opencode-go key set {secret}",
+        "opencode-go key {secret}",
+        "opencode-go key set --{secret}",
+        "opencode-go collect --force={secret}",
+        "{secret}",
+    ],
+)
+def test_usage_errors_never_repeat_what_was_typed(env, command):
+    env.tool.setup()
+    env.capsys.readouterr()
+    code = main(command.format(secret=SENTINEL).split())
+    captured = env.capsys.readouterr()
+
+    assert (code, captured.out) == (2, "")
+    assert "erro: " in captured.err
+    assert SENTINEL not in captured.err
+    assert env.tool.calls() == []
 
 
 # CA14 ------------------------------------------------------------------------------------
@@ -654,8 +683,23 @@ def test_ca17_unreadable_snapshot_is_preserved(env, content):
         content = json.dumps(data).encode()
     env.snapshot_path.write_bytes(content)
     with FakeServer(json_responder()) as server:
-        assert env.collect(server.route)[0] == 1
+        assert env.collect(server.route) == (1, "", CORRUPT)
+    assert server.requests == []
     assert env.snapshot_path.read_bytes() == content
+
+
+def test_snapshot_corrupted_during_the_query_is_preserved(env):
+    env.stored_key()
+    env.directory.mkdir(parents=True)
+
+    def corrupt(handler: Handler) -> None:
+        env.snapshot_path.write_bytes(b"{quebrado")
+        handler.send_json({"usage": {}}, 200)
+
+    with FakeServer(corrupt) as server:
+        assert env.collect(server.route) == (1, "", CORRUPT)
+    assert len(server.requests) == 1
+    assert env.snapshot_path.read_bytes() == b"{quebrado"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignora a permissão de leitura")
