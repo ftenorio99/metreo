@@ -3,6 +3,7 @@
 import json
 import multiprocessing
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
@@ -169,16 +170,32 @@ def test_events_reach_every_interface_for_a_day_and_one_claims_them(state):
     assert [dedup.claim(event.id, NOW), dedup.claim(event.id, NOW)] == [True, False]
 
 
-def _refresh_worker(queue):
-    queue.put([event.id for event in refresh().events])
+def _refresh_worker(queue, barrier, at):
+    original = records.read_entries
+
+    def slow_read(*args, **kwargs):
+        # Alarga o intervalo entre ler e gravar: sem a trava, os processos se atropelariam.
+        entries = original(*args, **kwargs)
+        time.sleep(0.05)
+        return entries
+
+    records.read_entries = slow_read
+    barrier.wait(10)
+    queue.put([event.id for event in refresh(at).events])
 
 
 def test_concurrent_processes_generate_each_occurrence_once(state):
     write_snapshot(state)
     write_health(state)
     context = multiprocessing.get_context("fork")
-    queue = context.Queue()
-    children = [context.Process(target=_refresh_worker, args=(queue,)) for _ in range(6)]
+    queue, barrier = context.Queue(), context.Barrier(6)
+    # O `id` depende do instante: com relógios diferentes, uma ocorrência repetida apareceria.
+    children = [
+        context.Process(
+            target=_refresh_worker, args=(queue, barrier, NOW + timedelta(microseconds=i))
+        )
+        for i in range(6)
+    ]
     for child in children:
         child.start()
     results = [queue.get(timeout=20) for _ in children]
@@ -189,14 +206,17 @@ def test_concurrent_processes_generate_each_occurrence_once(state):
     assert len({tuple(result) for result in results}) == 1
     assert len(results[0]) == 2
     before = engine_files(state)
-    last = context.Process(target=_refresh_worker, args=(queue,))
+    last = context.Process(
+        target=_refresh_worker, args=(queue, context.Barrier(1), NOW + timedelta(seconds=1))
+    )
     last.start()
     assert queue.get(timeout=20) == results[0]
     last.join(10)
     assert engine_files(state) == before
 
 
-def _waiting_worker(queue, ready, moment):
+def _waiting_worker(queue, go, ready, moment):
+    go.wait(20)
     original = records.lock
 
     def signalling_lock(path):
@@ -205,36 +225,70 @@ def _waiting_worker(queue, ready, moment):
         return original(path)
 
     records.lock = signalling_lock
-    view = alerts.refresh(evaluate_quota, evaluate_incidents, lambda: moment.value_of())
-    queue.put((kinds(view), [a.kind for a in view.active]))
+    queue.put(
+        alerts.refresh(
+            evaluate_quota,
+            evaluate_incidents,
+            lambda: datetime.fromtimestamp(moment.value, UTC),
+        )
+    )
 
 
-class _SharedClock:
-    def __init__(self, value):
-        self.value = value
-
-    def value_of(self):
-        return datetime.fromtimestamp(self.value.value, UTC)
-
-
-def test_data_and_clock_are_read_after_the_engine_lock(state):
+@pytest.mark.parametrize(
+    ("older", "newer", "expected"),
+    [(9, 50, [AlertKind.INCIDENT_OPENED]), (50, 9, BOTH)],
+)
+def test_data_and_clock_are_read_after_the_engine_lock(state, older, newer, expected):
     write_snapshot(state, remaining=50)
     refresh()
+    write_snapshot(state, remaining=older, at=NOW + timedelta(seconds=1))
+    later = NOW + timedelta(seconds=30)
     context = multiprocessing.get_context("fork")
-    queue, ready = context.Queue(), context.Event()
-    moment = context.Value("d", NOW.timestamp())
-    child = context.Process(target=_waiting_worker, args=(queue, ready, _SharedClock(moment)))
-    with files.locked(state / "alerts/state.lock", float("inf")):
-        write_snapshot(state, remaining=9, at=NOW + timedelta(seconds=1))
-        child.start()
-        assert ready.wait(10)
-        # Enquanto o outro espera, chega um snapshot mais novo, já recuperado.
-        later = NOW + timedelta(seconds=30)
-        write_snapshot(state, remaining=50, at=later)
-        moment.value = later.timestamp()
-    assert queue.get(timeout=20) == ([], [])
+    queue, go, ready = context.Queue(), context.Event(), context.Event()
+    moment = context.Value("d", (NOW + timedelta(seconds=1)).timestamp())
+    child = context.Process(target=_waiting_worker, args=(queue, go, ready, moment))
+    # Criado antes da trava: um `fork` com ela aberta a herdaria.
+    child.start()
+    calls = []
+
+    def clock():
+        calls.append(None)
+        # A primeira leitura é a do ensaio; a segunda ocorre já com a trava.
+        if len(calls) == 2:
+            go.set()
+            assert ready.wait(4)
+            # Com o outro à espera, chegam dados mais novos, que este processo avalia.
+            write_snapshot(state, remaining=newer, at=later)
+            write_health(state, at=later)
+            moment.value = later.timestamp()
+        return later
+
+    view = alerts.refresh(evaluate_quota, evaluate_incidents, clock)
+    assert kinds(view) == expected
+    assert sorted(alert.kind for alert in view.active) == expected
+    assert all(alert.current for alert in view.active)
+    before = engine_files(state)
+    assert queue.get(timeout=20) == view
     child.join(10)
     assert child.exitcode == 0
+    assert engine_files(state) == before
+
+
+def test_unreadable_harness_or_provider_does_not_stop_the_others(state):
+    write_snapshot(state)
+    write_health(state)
+    broken = [
+        state / Harness.CLAUDE_CODE / "snapshot.json",
+        provider_health.directory(state, Provider.ANTHROPIC) / "health.json",
+    ]
+    for path in broken:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{broken")
+    assert snapshots.read_all(state)[Harness.CLAUDE_CODE].error is not None
+    assert provider_health.read_all(state)[Provider.ANTHROPIC].error is not None
+    view = refresh()
+    assert view.quota_error is view.incident_error is None
+    assert kinds(view) == BOTH
 
 
 def test_files_are_private_and_hold_no_original_identity(state, monkeypatch):
