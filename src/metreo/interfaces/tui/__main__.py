@@ -33,7 +33,11 @@ def main() -> int:
 
 
 def run() -> None:
-    code = main()
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        # `Ctrl+C` fora do app, que só trata o sinal depois de abrir (ex.: Textual carregando).
+        code = 0
     try:
         sys.stdout.flush()
         sys.stderr.flush()
