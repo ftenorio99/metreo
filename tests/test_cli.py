@@ -84,6 +84,7 @@ def test_main_help_lists_one_described_example_per_command(
         "metreo antigravity collect",
         "metreo opencode-go collect",
         "metreo status",
+        "metreo tui",
     ]
 
     assert len(lines) == len(commands)
