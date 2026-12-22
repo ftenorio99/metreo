@@ -123,6 +123,13 @@ def _locked(directory: Path, force: bool, now: Callable[[], datetime], route: Ro
         failed = previous.status is CollectorStatus.FAILED
         interval = INTERVAL_AFTER_FAILURE if failed else INTERVAL
         if timedelta(0) <= now() - previous.last_attempt_at < interval:
+            # Só o pulo depois de sucesso é silencioso: uma falha não pode parecer êxito.
+            if failed:
+                _say(
+                    "opencode-go: coleta pulada: a última tentativa falhou "
+                    f"({previous.failure_reason.value}); use --force para tentar de novo"
+                )
+                return 1
             return 0
     generation = previous.generation if previous is not None else 0
 
