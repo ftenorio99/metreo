@@ -245,6 +245,17 @@ def test_summary_tells_states_apart() -> None:
     assert "última leitura válida" not in headers[0]
 
 
+@pytest.mark.parametrize("metrics", [(metric(),), ()], ids=["com_leitura", "sem_leitura"])
+def test_summary_waiting_text(metrics) -> None:
+    stored = snapshot(Harness.CODEX_CLI, *metrics, state=CollectorStatus.WAITING)
+    block = status.render_summary(reads(codex_cli=stored), NOW).split("\n\n")[1]
+    lines = block.splitlines()
+    assert lines[0] == "Codex CLI: aguardando leitura"
+    assert "primeira leitura" not in block
+    assert (f"  última leitura válida: {local(NOW)}" in lines) is bool(metrics)
+    assert any(line.startswith("  5h: ") for line in lines) is bool(metrics)
+
+
 # CA6
 
 
