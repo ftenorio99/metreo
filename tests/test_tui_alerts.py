@@ -12,7 +12,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from metreo.core.alerts import ActiveAlert, AlertError, AlertKind, AlertView
-from metreo.core.provider_health import Severity
+from metreo.core.provider_health import Provider, Severity
 from metreo.core.snapshot import Harness
 from metreo.interfaces.cli import alerts as cli
 from metreo.interfaces.cli.main import main
@@ -20,7 +20,7 @@ from metreo.interfaces.tui.alerts import AlertReader, Reading
 from metreo.interfaces.tui.app import MetreoApp
 from metreo.storage import alerts, dedup, files
 from metreo.storage.snapshots import ReadError
-from test_alerts_cli import incident, open_incident, quota, seed
+from test_alerts_cli import event, incident, open_incident, quota, seed
 from test_tui_app import PROCESSES, World, footer, screen_text
 
 
@@ -189,8 +189,90 @@ def test_every_item_has_symbol_and_text_and_titles_stay_literal() -> None:
     drive(world, steps, size=(40, 30))
 
 
+def test_each_kind_has_its_own_symbol_and_text_on_the_screen() -> None:
+    """CA16: os sete tipos na tela de alertas, em 40 colunas e sem corte."""
+    fields = {
+        "harness": None,
+        "window": None,
+        "identity": None,
+        "provider": Provider.OPENAI,
+        "incident_id": "abc",
+        "severity": Severity.MINOR,
+        "incident": incident(),
+    }
+    expected = {
+        AlertKind.BLOCKED: "■ bloqueio",
+        AlertKind.QUOTA_CRITICAL: "✖ franquia crítica",
+        AlertKind.PACE_DEFICIT: "▼ déficit de ritmo",
+        AlertKind.WINDOW_RENEWED: "● janela renovada",
+        AlertKind.INCIDENT_OPENED: "◆ incidente aberto",
+        AlertKind.INCIDENT_SEVERITY_CHANGED: "◇ incidente mudou de severidade",
+        AlertKind.INCIDENT_RESOLVED: "✓ incidente resolvido",
+    }
+    assert set(expected) == set(AlertKind)
+    events = tuple(
+        event(number, kind, **(fields if "incident" in kind.value else {}))
+        for number, kind in enumerate(expected)
+    )
+    world = Panel(constant(AlertView(events=events)))
+
+    async def steps(pilot) -> None:
+        app = world.app
+        await settle(world, pilot, lambda: "nenhum" in block(app))
+        await pilot.press("a")
+        await pilot.pause()
+        widget = app.screen.query_one("#alerts-view Static", Static)
+        lines = view_text(app).splitlines()
+        shown = lines[lines.index("Eventos das últimas 24 h") + 1 :]
+        assert [line.split(" · ")[0] for line in shown] == list(reversed(expected.values()))
+        drawn = "".join(screen_text(widget).split())
+        for line in shown:
+            assert "".join(line.split()) in drawn
+
+    drive(world, steps, size=(40, 50))
+
+
+def test_end_of_the_health_check_alone_asks_for_one_read() -> None:
+    """CA18: sem outra coleta terminando nem o prazo de 60 s."""
+    reads = []
+    world = Panel(lambda: reads.append(None) or Reading(AlertView()))
+
+    async def steps(pilot) -> None:
+        reader = world.app._reader
+        await settle(world, pilot, lambda: reader._thread is None)
+        assert len(reads) == 1
+        await world.advance(pilot, 1)
+        assert len(reads) == 1 and reader._thread is None
+        world.finish("health")
+        await world.advance(pilot, 1)
+        await settle(world, pilot, lambda: len(reads) == 2 and reader._thread is None)
+        await world.advance(pilot, 1)
+        assert len(reads) == 2 and reader._thread is None
+
+    drive(world, steps)
+
+
+def test_panel_only_reads_and_never_evaluates(state, monkeypatch) -> None:
+    """CA4: com uma franquia crítica ainda não avaliada, a TUI não a avalia."""
+    seed(state)
+    called = []
+    monkeypatch.setattr(alerts, "refresh", lambda *args: called.append(None) or AlertView())
+    world = Panel()
+
+    async def steps(pilot) -> None:
+        reader = world.app._reader
+        for seconds in (0, 60):
+            await world.advance(pilot, seconds)
+            await settle(world, pilot, lambda: reader._thread is None)
+            assert block(world.app).strip() == "nenhum alerta ativo"
+
+    drive(world, steps)
+    assert called == []
+    assert not (state / "alerts" / "quota.json").exists()
+
+
 def test_slow_read_does_not_block_the_interface_and_requests_are_merged() -> None:
-    """CA17 e CA18: abre, fim de coleta, fim da saúde e a cada 60 s."""
+    """CA17 e CA18: abre, fim de coleta e a cada 60 s; pedidos juntos viram uma leitura."""
     release = threading.Event()
     reads = []
 
