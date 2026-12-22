@@ -407,8 +407,6 @@ def damage(path: Path, how: str) -> None:
 
 @pytest.mark.parametrize("how", ["corrompido", "outra-versao", "outro-harness", "sem-permissao"])
 def test_unreadable_snapshot_is_isolated(sandbox, how) -> None:
-    if how == "sem-permissao" and os.geteuid() == 0:
-        pytest.skip("o root lê qualquer arquivo")
     store_all(sandbox.state)
     path = path_of(sandbox.state, Harness.CODEX_CLI)
     damage(path, how)
