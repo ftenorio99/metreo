@@ -246,7 +246,7 @@ O `|| :` é necessário porque o Claude Code apaga a linha quando o comando sai 
 
 Cada janela mostra também o [ICS](#ritmo-sustentável-ics), e cada cartão, a [saúde do provedor](#saúde-do-provedor-e-coincidências).
 
-`metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. Cada cartão diz o estado do harness e a fonte da leitura; cada janela mostra, com símbolo e texto, os atributos fora do normal: as marcas do [`metreo status`](#consulta-do-estado) e ainda `aguardando`, `estimado`, `parcial`, `completude desconhecida` e `bloqueio desconhecido`. A cor, ANSI, só reforça o texto. Um harness em falha mostra a última coleta bem-sucedida, a última tentativa e o motivo. Exige um terminal interativo.
+`metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. Cada cartão diz o estado do harness e a fonte da leitura; cada janela mostra, com símbolo e texto, os atributos fora do normal: as marcas do [`metreo status`](#consulta-do-estado) e ainda `aguardando`, `estimado`, `parcial`, `completude desconhecida` e `bloqueio desconhecido`. A cor, ANSI, só reforça o símbolo de estado; o rótulo fica na cor normal do texto. Um harness em falha mostra a última coleta bem-sucedida, a última tentativa e o motivo. Exige um terminal interativo.
 
 ```bash
 uv run metreo tui

@@ -43,7 +43,8 @@ CLOSING = "encerrando coletas…"
 _SIGNAL_CODES = {signal.SIGINT: 0, signal.SIGTERM: 143, signal.SIGHUP: 129}
 
 
-# A cor só reforça o símbolo e o rótulo, que já dizem o estado.
+# A cor só reforça o símbolo, que com o rótulo já diz o estado. O rótulo fica na cor normal do
+# texto, porque o vermelho e o amarelo de várias paletas não chegam a 4,5:1 contra o fundo.
 # `✓` (operacional) e `¿` (desconhecido) ficam sem destaque.
 _TONES = {"ansi_green": "●▲=", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖"}
 
@@ -101,7 +102,7 @@ Saúde dos provedores
 
 def _toned(content: Content) -> Content:
     for color, symbols in _TONES.items():
-        pattern = re.compile(rf"{_SYMBOL_PLACE}[{symbols}] [^·\n]+", re.MULTILINE)
+        pattern = re.compile(rf"{_SYMBOL_PLACE}[{symbols}](?= [^·\n])", re.MULTILINE)
         content = content.highlight_regex(pattern, style=color)
     return content
 
