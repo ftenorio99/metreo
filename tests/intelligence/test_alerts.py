@@ -214,6 +214,25 @@ def test_blocking_already_present_is_active_without_event():
     assert engine.active() == BLOCKED
 
 
+def test_blocking_and_pace_without_valid_reading_stay_active_as_not_current():
+    engine = Engine(deficit_threshold=10)
+    engine.run(0, blocking(Blocking.FREE))
+    engine.run(1, {"remaining": 20, "blocking": Blocking.BLOCKED})
+
+    def current():
+        return {a.kind: a.current for a in build_view(engine.records, engine.now)[0]}
+
+    both = {AlertKind.BLOCKED, AlertKind.PACE_DEFICIT}
+    assert current() == dict.fromkeys(both, True)
+    engine.run(2, {"remaining": 20, "observed_at": T0 - DAY})
+    assert current() == dict.fromkeys(both, False)
+    # O harness que some dos snapshots tem o mesmo efeito.
+    engine.run(3, {"remaining": 20, "blocking": Blocking.BLOCKED})
+    assert current() == dict.fromkeys(both, True)
+    engine.run(4)
+    assert current() == dict.fromkeys(both, False)
+
+
 def unread(value, **fields):
     """Métrica sem leitura válida, mas com bloqueio conhecido."""
     return blocking(value, remaining=None, availability=Availability.UNAVAILABLE, **fields)
