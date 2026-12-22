@@ -137,7 +137,7 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 ## Saúde pública dos provedores
 
-`metreo health collect` consulta as páginas de status oficiais dos provedores, sem API key nem tokens, e grava o resultado no estado local. É a saúde do **provedor**: não se confunde com a falha de um coletor nem com o bloqueio por franquia, e nenhum snapshot de franquia é lido ou alterado. Por enquanto nada exibe esse estado nem o coleta sozinho (`status` e a TUI não fazem a consulta).
+`metreo health collect` consulta as páginas de status oficiais dos provedores, sem API key nem tokens, e grava o resultado no estado local. É a saúde do **provedor**: não se confunde com a falha de um coletor nem com o bloqueio por franquia, e nenhum snapshot de franquia é lido ou alterado. O [`metreo status`](#consulta-do-estado) exibe o estado gravado sem consultar nada; a [TUI](#painel-no-terminal-tui) roda a consulta sozinha e o exibe.
 
 ```bash
 uv run metreo health collect                       # todos os provedores com fonte, em paralelo
@@ -171,7 +171,7 @@ O Antigravity fica sem fonte porque não há página oficial de status do produt
 
 ## Consulta do estado
 
-`metreo status` mostra a franquia já gravada dos quatro harnesses (Claude Code, Codex CLI, Antigravity e OpenCode Go, sempre nessa ordem). Ele só lê: não coleta, não acessa a rede e não grava nada.
+`metreo status` mostra a franquia já gravada dos quatro harnesses (Claude Code, Codex CLI, Antigravity e OpenCode Go, sempre nessa ordem). O resumo e o `--json` trazem também o [ritmo sustentável](#ritmo-sustentável-ics) de cada janela e a [saúde do provedor](#saúde-do-provedor-e-coincidências) de cada harness. Ele só lê: não coleta, não acessa a rede e não grava nada.
 
 ```bash
 uv run metreo status               # resumo legível, com todas as janelas
@@ -186,8 +186,8 @@ As três opções não se combinam. As linhas compactas mostram, por harness, o 
 
 | Código | Situação |
 |---|---|
-| 0 | leitura feita, mesmo sem dados, com dados antigos ou com falha de coleta registrada |
-| 1 | algum `snapshot.json` corrompido, de outra versão ou harness, ou ilegível (os demais são exibidos e o stderr diz qual), ou erro interno |
+| 0 | leitura feita, mesmo sem dados, com dados antigos ou com falha de coleta ou de consulta de saúde registrada |
+| 1 | algum `snapshot.json` (ou, no resumo e no `--json`, `health.json`) corrompido, de outra versão ou harness, ou ilegível (os demais são exibidos e o stderr diz qual), ou erro interno |
 | 2 | erro de uso |
 
 **Formato do `--json`:**
@@ -197,12 +197,29 @@ As três opções não se combinam. As linhas compactas mostram, por harness, o 
   "format_version": 1,
   "generated_at": "2026-12-22T12:00:00.000000Z",
   "harnesses": [
-    {"harness": "claude_code", "error": null, "snapshot": null}
+    {"harness": "claude_code", "error": null, "snapshot": null, "sustainable_index": null, "coincidences": []}
+  ],
+  "providers": [
+    {"provider": "anthropic", "error": null, "current_state": "unknown", "health": null}
   ]
 }
 ```
 
 `harnesses` tem sempre os quatro itens. `error` é `null`, `corrupt_state` ou `unreadable`. `snapshot` segue o [contrato de snapshot](docs/adr/0003-contrato-de-snapshot.md), acrescido de `generated_at` e do `freshness` de cada métrica, ou é `null` sem leitura ou com erro. É a única saída que traz o pseudônimo da conta (`account`). Uma mudança incompatível aumenta o `format_version`.
+
+- `sustainable_index` segue a ordem de `snapshot.metrics` e é `null` sem `snapshot`. Cada item traz `account`, `limit_group`, `window`, `unit` (`percent_per_hour` ou `percent_per_day`), `reference_rate`, `sustainable_rate`, `ideal_balance`, `margin`, `relative_index`, `condition` (`surplus`, `balanced` ou `contention`) e `unavailable_reason`, sem arredondar; o que não foi calculado é `null`.
+- `coincidences` é sempre uma lista, com `signal` (`collection_failure` ou `blocking`), `failure_reason`, `limit_group`, `window`, `at` e `incident_ids`.
+- `providers` tem sempre os quatro. `health` é o registro gravado, ou `null` sem registro ou com erro; `error` é `null`, `corrupt_state` ou `unreadable`. `current_state` aplica a validade de 15 minutos, e o `state` dentro de `health` é o gravado.
+
+### Ritmo sustentável (ICS)
+
+O Índice de Consumo Sustentável é o ritmo que gastaria o percentual restante exatamente até a renovação, em `%/h` (janelas de até um dia) ou `%/dia`. O **saldo ideal** é o que restaria num gasto uniforme; na TUI, `┃` marca essa posição sobre a barra. A condição compara o restante com o saldo ideal: `folga` (acima), `equilíbrio` (até 1 ponto percentual para cada lado) ou `contenção` (abaixo). Sem cálculo, aparece `ICS indisponível` e o motivo.
+
+O ICS não garante consumo futuro nem prevê nada. Uma taxa alta perto da renovação **não é franquia adicional**: é só o pouco que resta dividido por um tempo curto.
+
+### Saúde do provedor e coincidências
+
+Cada harness mostra o estado do provedor (Anthropic, OpenAI, OpenCode ou Google) pela última [consulta](#saúde-pública-dos-provedores) válida, de até 15 minutos; fora disso, `desconhecido` e a causa. Fora do `operacional`, aparece a página oficial, e até 3 incidentes com título, início e link. **Coincidência temporal** quer dizer só que um incidente estava aberto no horário de uma falha de coleta ou de um bloqueio local: não indica causa.
 
 **tmux** (`~/.tmux.conf`; troque o caminho pelo do seu clone):
 
@@ -227,6 +244,8 @@ O `|| :` é necessário porque o Claude Code apaga a linha quando o comando sai 
 
 ## Painel no terminal (TUI)
 
+Cada janela mostra também o [ICS](#ritmo-sustentável-ics), e cada cartão, a [saúde do provedor](#saúde-do-provedor-e-coincidências).
+
 `metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. Cada cartão diz o estado do harness e a fonte da leitura; cada janela mostra, com símbolo e texto, os atributos fora do normal: as marcas do [`metreo status`](#consulta-do-estado) e ainda `aguardando`, `estimado`, `parcial`, `completude desconhecida` e `bloqueio desconhecido`. A cor, ANSI, só reforça o texto. Um harness em falha mostra a última coleta bem-sucedida, a última tentativa e o motivo. Exige um terminal interativo.
 
 ```bash
@@ -241,7 +260,7 @@ uv run metreo tui
 | `?` | abre a ajuda, com os atalhos e os limites de coleta; `?` ou `Esc` volta |
 | `q` ou `Ctrl+C` | sai |
 
-**Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. O Claude Code continua passivo: a leitura dele vem da statusline. A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
+**Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. O Claude Code continua passivo: a leitura dele vem da statusline. Ao abrir, a cada 180 s e a cada `r`, o painel roda também `health collect`, sem `--force` (mínimo de 120 s entre consultas a um provedor). A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
 
 Abra o painel num shell em que `codex` e `agy` estejam no `PATH` (com `fnm` ou `nvm`, o do seu shell interativo). Sem isso, a coleta marca o harness como ausente, mesmo que uma leitura anterior tenha sido feita com `--codex` ou `--agy`; o valor é preservado, mas aparece como indisponível.
 
@@ -315,6 +334,8 @@ src/metreo/
 │   ├── secret_store.py      # Reexport do adaptador do Secret Service
 │   └── snapshots.py         # Leitura e gravação de snapshots
 ├── intelligence/            # Camada de inteligência operacional
+│   ├── coincidence.py       # Coincidência entre sinais locais e incidentes
+│   ├── presentation.py      # Textos do ICS e da saúde comuns ao `status` e à TUI
 │   └── sustainable_index.py # Índice de Consumo Sustentável (ICS)
 └── interfaces/              # Agregador neutro de superfícies (headless)
     ├── cli/                 # Interface de linha de comando (`metreo`)
@@ -330,7 +351,7 @@ src/metreo/
     │   ├── __main__.py      # Entrada, checagem do terminal e código de saída
     │   ├── app.py           # App Textual: teclas, temporizadores e layout
     │   ├── cards.py         # Texto do cartão de cada harness
-    │   └── collection.py    # Subprocessos de coleta
+    │   └── collection.py    # Subprocessos de coleta e de consulta de saúde
     └── gnome/               # Espaço reservado para o indicador GNOME (M4/F12)
 ```
 

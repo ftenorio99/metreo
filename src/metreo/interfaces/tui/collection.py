@@ -1,4 +1,4 @@
-"""Coletas da TUI, cada uma num subprocesso `metreo <harness> collect`.
+"""Coletas da TUI, cada uma num subprocesso `metreo <harness> collect` ou `metreo health collect`.
 
 O subprocesso reaproveita a trava, o intervalo mínimo, os sinais e a limpeza dos comandos da
 CLI, e a chave do OpenCode Go não passa pela TUI. A saída dele é descartada.
@@ -35,6 +35,7 @@ class Collections:
         self._environ = os.environ if environ is None else environ
         self._monotonic = monotonic
         self._running: dict[Harness, subprocess.Popen] = {}
+        self._health: subprocess.Popen | None = None
         self._deadline: float | None = None
 
     @property
@@ -46,18 +47,38 @@ class Collections:
         for harness, command in COMMANDS.items():
             if harness in self._running or self._deadline is not None:
                 continue
-            env = dict(self._environ)
-            if harness is not Harness.OPENCODE_GO:
-                env.pop(ENV_VAR, None)
-            self._running[harness] = self._spawn(
-                [sys.executable, "-I", "-m", "metreo", command, "collect"],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                # Fora do grupo do terminal: cada coletor recebe só o `SIGTERM` da TUI.
-                start_new_session=True,
-            )
+            self._running[harness] = self._start(command, keeps_key=harness is Harness.OPENCODE_GO)
+
+    def start_health(self) -> None:
+        """Inicia a consulta da saúde dos provedores, se não há uma, sem `--force`."""
+        if self._health is not None or self._deadline is not None:
+            return
+        try:
+            self._health = self._start("health", keeps_key=False)
+        except OSError:
+            # A saúde é complementar: sem o processo, o painel segue e o estado vence.
+            self._health = None
+
+    def _start(self, command: str, *, keeps_key: bool) -> subprocess.Popen:
+        env = dict(self._environ)
+        if not keeps_key:
+            env.pop(ENV_VAR, None)
+        return self._spawn(
+            [sys.executable, "-I", "-m", "metreo", command, "collect"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            # Fora do grupo do terminal: cada coletor recebe só o `SIGTERM` da TUI.
+            start_new_session=True,
+        )
+
+    def reap_health(self) -> bool:
+        """Retira a consulta de saúde terminada; diz se havia uma."""
+        if self._health is None or self._health.poll() is None:
+            return False
+        self._health = None
+        return True
 
     def reap(self) -> list[Harness]:
         """Retira e devolve as coletas que terminaram."""
@@ -73,13 +94,16 @@ class Collections:
         self._deadline = self._monotonic() + SHUTDOWN_SECONDS
         for child in self._running.values():
             child.terminate()
+        if self._health is not None:
+            self._health.terminate()
 
     @property
     def settled(self) -> bool:
         """Depois de `terminate`: não há mais o que esperar."""
         self.reap()
+        self.reap_health()
         expired = self._deadline is not None and self._monotonic() >= self._deadline
-        return not self._running or expired
+        return (not self._running and self._health is None) or expired
 
     def wait(self) -> None:
         """Encerra e espera, no total, até o prazo de `terminate`."""

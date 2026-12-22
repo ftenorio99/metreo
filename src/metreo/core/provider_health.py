@@ -194,13 +194,16 @@ def failed_health(
     )
 
 
+def has_valid_reading(health: ProviderHealth | None, now: datetime) -> bool:
+    """Há uma leitura válida de até 15 minutos, e não no futuro."""
+    if health is None or health.last_success_at is None:
+        return False
+    return timedelta(0) <= now - health.last_success_at <= VALIDITY
+
+
 def current_state(health: ProviderHealth | None, now: datetime) -> HealthState:
     """O estado gravado, enquanto a última leitura válida tiver até 15 minutos."""
-    if health is None or health.last_success_at is None:
-        return HealthState.UNKNOWN
-    if not timedelta(0) <= now - health.last_success_at <= VALIDITY:
-        return HealthState.UNKNOWN
-    return health.state
+    return health.state if has_valid_reading(health, now) else HealthState.UNKNOWN
 
 
 # --- Forma serializada -------------------------------------------------------------------

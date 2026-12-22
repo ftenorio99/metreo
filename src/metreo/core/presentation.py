@@ -4,6 +4,14 @@ import math
 from datetime import datetime, timedelta
 
 from .bottleneck import has_renewed
+from .provider_health import (
+    HealthState,
+    Provider,
+    ProviderHealth,
+    QueryResult,
+    current_state,
+    has_valid_reading,
+)
 from .snapshot import (
     Availability,
     Blocking,
@@ -60,6 +68,25 @@ FAILURE_TEXTS = {
     FailureReason.INVALID_RESPONSE: "resposta inválida",
     FailureReason.SCHEMA_DRIFT: "formato da resposta mudou",
     FailureReason.INTERNAL_ERROR: "erro interno do METREO",
+}
+PROVIDER_NAMES = {
+    Provider.ANTHROPIC: "Anthropic",
+    Provider.OPENAI: "OpenAI",
+    Provider.OPENCODE: "OpenCode",
+    Provider.GOOGLE: "Google",
+}
+HEALTH_STATE_TEXTS = {
+    HealthState.OPERATIONAL: "operacional",
+    HealthState.MAINTENANCE: "em manutenção",
+    HealthState.DEGRADED: "degradado",
+    HealthState.PARTIAL_OUTAGE: "interrupção parcial",
+    HealthState.MAJOR_OUTAGE: "interrupção geral",
+    HealthState.UNKNOWN: "desconhecido",
+}
+# Como em `READ_ERROR_TEXTS`, as chaves são os valores de `ReadError`.
+HEALTH_READ_ERROR_TEXTS = {
+    "corrupt_state": "erro de leitura (arquivo corrompido ou de outra versão)",
+    "unreadable": "erro de leitura (sem acesso ao arquivo)",
 }
 # Marca de um harness sem janela candidata a gargalo.
 EMPTY_MARKS = {CollectorStatus.FAILED: "falha", CollectorStatus.ABSENT: "ausente"}
@@ -128,3 +155,35 @@ def window_marks(snapshot: CollectorSnapshot, metric: QuotaMetric, now: datetime
     elif metric.completeness is Completeness.UNKNOWN:
         marks.append("completude desconhecida")
     return marks
+
+
+def format_decimal(value: float) -> str:
+    """Uma casa decimal, com vírgula."""
+    return f"{value:.1f}".replace(".", ",")
+
+
+def health_texts(
+    provider: Provider, health: ProviderHealth | None, error: str | None, now: datetime
+) -> list[str]:
+    """`provedor X: estado`; depois, a causa de um `desconhecido` e a falha da última consulta."""
+    state = current_state(health, now)
+    texts = [f"provedor {PROVIDER_NAMES[provider]}: {HEALTH_STATE_TEXTS[state]}"]
+    failed = health is not None and health.result is QueryResult.FAILED
+    if state is HealthState.UNKNOWN:
+        if error is not None:
+            texts.append(HEALTH_READ_ERROR_TEXTS[error])
+        elif health is None:
+            texts.append("nunca consultado; rode `metreo health collect`")
+        elif health.result is QueryResult.NO_SOURCE:
+            texts.append("sem fonte pública oficial")
+        elif health.last_success_at is not None:
+            moment = format_local(health.last_success_at)
+            if has_valid_reading(health, now):
+                texts.append("a fonte não informou o estado")
+            elif health.last_success_at > now:
+                texts.append(f"última consulta válida no futuro ({moment})")
+            else:
+                texts.append(f"última consulta válida há mais de 15 minutos ({moment})")
+    if failed:
+        texts.append(f"última consulta falhou: {FAILURE_TEXTS[health.failure_reason]}")
+    return texts

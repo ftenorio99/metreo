@@ -311,6 +311,7 @@ def test_ca25_read_all_isolates_errors_without_network(server, capsys):
 
 
 def test_ca25_status_and_tui_do_not_query_health(server, capsys):
+    """Nenhum dos dois consulta no próprio processo; a TUI só inicia o comando (issue #15)."""
     assert main(["status"]) == 0
     assert server.requests == []
     modules = [SRC / "interfaces" / "cli" / "status.py", *(SRC / "interfaces" / "tui").glob("*.py")]
@@ -321,8 +322,7 @@ def test_ca25_status_and_tui_do_not_query_health(server, capsys):
             if isinstance(node, (ast.Import, ast.ImportFrom))
             for alias in node.names
         ]
-        assert not {"health", "provider_status"} & set(names), module.name
-        assert '"health"' not in module.read_text(encoding="utf-8"), module.name
+        assert not {"health", "provider_status", "fetch_health"} & set(names), module.name
 
 
 def test_ca23_inaccessible_state_names_the_provider_and_the_reason(server, capsys):

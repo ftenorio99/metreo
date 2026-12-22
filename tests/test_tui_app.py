@@ -12,6 +12,7 @@ from textual.geometry import Region
 from textual.widgets import Static
 
 from metreo.core.presentation import format_local
+from metreo.core.provider_health import HealthState, Provider, Scope
 from metreo.core.snapshot import (
     Availability,
     Blocking,
@@ -27,7 +28,9 @@ from metreo.interfaces.tui import app as app_module
 from metreo.interfaces.tui.collection import COMMANDS, Collections
 from metreo.storage import files
 from metreo.storage.snapshots import save_snapshot
-from test_status_cli import ACCOUNT, metric, snapshot
+from test_status_cli import ACCOUNT, health, incident, metric, snapshot, store_health
+
+PROCESSES = [*COMMANDS.values(), "health"]
 
 
 class Child:
@@ -117,16 +120,16 @@ def test_cycles_start_at_open_and_every_60_seconds() -> None:
     world = World()
 
     async def steps(pilot) -> None:
-        assert world.spawned() == ["codex", "antigravity", "opencode-go"]
+        assert world.spawned() == ["codex", "antigravity", "opencode-go", "health"]
         first = world.children[0]
         assert first.argv == [sys.executable, "-I", "-m", "metreo", "codex", "collect"]
         assert first.kwargs["stdout"] == first.kwargs["stderr"] == subprocess.DEVNULL
         assert first.kwargs["stdin"] == subprocess.DEVNULL
         world.finish(*COMMANDS.values(), code=1)
         await world.advance(pilot, 59.9)
-        assert len(world.children) == 3
+        assert len(world.children) == 4
         await world.advance(pilot, 0.1)
-        assert world.spawned()[3:] == ["codex", "antigravity", "opencode-go"]
+        assert world.spawned()[4:] == ["codex", "antigravity", "opencode-go"]
 
     scenario(world, steps)
 
@@ -139,10 +142,10 @@ def test_running_collection_is_not_duplicated() -> None:
         world.finish("antigravity", "opencode-go")
         await world.advance(pilot, 1)
         await pilot.press("r")
-        assert world.spawned()[3:] == ["antigravity", "opencode-go"]
+        assert world.spawned()[4:] == ["antigravity", "opencode-go"]
         world.finish("antigravity", "opencode-go")
         await world.advance(pilot, 59)
-        assert world.spawned()[5:] == ["antigravity", "opencode-go"]
+        assert world.spawned()[6:] == ["antigravity", "opencode-go"]
 
     scenario(world, steps)
 
@@ -185,10 +188,10 @@ def test_refresh_reports_harnesses_without_a_new_attempt(state) -> None:
     world = World()
 
     async def steps(pilot) -> None:
-        world.finish(*COMMANDS.values())
+        world.finish(*PROCESSES)
         await world.advance(pilot, 30)
         await pilot.press("r")
-        assert len(world.children) == 6
+        assert len(world.children) == 8
         assert "--force" not in [word for child in world.children for word in child.argv]
         store(state, Harness.CODEX_CLI)
         world.finish(*COMMANDS.values())
@@ -199,7 +202,7 @@ def test_refresh_reports_harnesses_without_a_new_attempt(state) -> None:
             "(coleta recente, em andamento em outro processo ou estado inacessível)"
         ) in notice
         await world.advance(pilot, 29)
-        assert len(world.children) == 9
+        assert len(world.children) == 11
         assert "sem nova coleta" not in footer(world.app)
 
     scenario(world, steps)
@@ -260,6 +263,16 @@ def test_help_screen_lists_keys_and_limits_and_returns_to_the_focused_card() -> 
                 "comando /usage do agy",
                 "API do OpenCode Go",
                 f"fica `antigo` depois de {180} s",
+                # Issue #15, CA21.
+                "Ritmo sustentável (ICS)",
+                "┃ na barra marca o saldo ideal",
+                "▲ folga",
+                "= equilíbrio",
+                "▼ contenção",
+                "O ICS não garante consumo futuro",
+                "renovação não é franquia adicional",
+                "a cada 180 s e no `r`",
+                "Intervalo mínimo entre consultas: 120 s",
             ):
                 assert expected in text
             assert scroll.has_focus
@@ -289,7 +302,7 @@ def test_quit_from_the_help_screen_shows_the_closing_notice() -> None:
         await pilot.press("question_mark", "q")
         await pilot.pause()
         assert footer(world.app).strip() == "encerrando coletas…"
-        world.finish(*COMMANDS.values())
+        world.finish(*PROCESSES)
         await world.advance(pilot, 0.2)
         assert world.app.return_code == 0
 
@@ -308,6 +321,8 @@ def test_colors_are_only_ansi_and_cover_the_symbol_and_label(state) -> None:
             for span in content.spans
             if span.style != "bold"
         }
+        ideal = next(text for text in colored if text.startswith(("▲", "=", "▼")))
+        assert colored.pop(ideal) in {"ansi_green", "ansi_yellow"}
         assert colored == {"● ok": "ansi_green"}
 
     scenario(world, steps)
@@ -343,6 +358,125 @@ def check_layout(world, width: int) -> None:
     renewed = screen_text(cards[2])
     expected = f"renovação já passou ({format_local(world.renewed)})"
     assert " ".join(renewed.split()).count(expected) == 2, (width, renewed)
+
+
+def check_new_texts(world, width: int) -> None:
+    """Issue #15, CA20: ICS e bloco do provedor inteiros, mesmo quebrando em mais linhas."""
+    texts = [screen_text(card(world.app, harness)) for harness in Harness]
+    # Sem espaços: o título e o link longos podem quebrar em qualquer ponto.
+    flat = ["".join(text.split()) for text in texts]
+    for index, symbol in enumerate(("▲", "=", "▼")):
+        expected = f"{symbol}{world.conditions[index]}"
+        assert expected in flat[0], (width, expected, texts[0])
+    assert "ICSindisponível" in flat[2], (width, texts[2])
+    for expected in (
+        "◒provedorOpenAI:degradado",
+        "páginaoficial:https://status.openai.com",
+        "◆incidente:" + "Falha-muito-longa-" * 8,
+        "afontenãodizseafetaesteharness",
+        "≡coincidênciatemporal",
+        "nãoindicacausa",
+    ):
+        assert expected.replace(" ", "") in flat[1].replace("·", ""), (width, expected, texts[1])
+    assert "◑provedorAnthropic:interrupçãoparcial" in flat[0], (width, texts[0])
+    assert "semfontepúblicaoficial" in flat[2], (width, texts[2])
+    assert "nuncaconsultado;rode`metreohealthcollect`" in flat[3], (width, texts[3])
+
+
+@pytest.mark.parametrize("width", [40, 48, 49, 80, 103, 104])
+def test_new_texts_are_not_cut(state, width) -> None:
+    now = app_module._utcnow()
+    five = timedelta(hours=2, minutes=30)
+    store(
+        state,
+        Harness.CLAUDE_CODE,
+        *(
+            metric(
+                Harness.CLAUDE_CODE,
+                value,
+                now=now,
+                resets_in=five,
+                account=ACCOUNT,
+                group=group,
+            )
+            for value, group in ((75.0, "a"), (50.0, "b"), (20.0, "c"))
+        ),
+    )
+    store(state, Harness.CODEX_CLI, metric(now=now, blocking=Blocking.BLOCKED, account=ACCOUNT))
+    renewed = metric(Harness.ANTIGRAVITY, now=now, resets_in=timedelta(minutes=-5))
+    store(state, Harness.ANTIGRAVITY, renewed)
+    title = "Falha-muito-longa-" * 8
+    items = incident(title=title, scope=Scope.PROVIDER, now=now)
+    store_health(state, health(HealthState.DEGRADED, items, now=now))
+    store_health(state, health(HealthState.PARTIAL_OUTAGE, provider=Provider.ANTHROPIC, now=now))
+    world = World()
+    world.now = now
+    world.conditions = ["folga+25,0pp", "equilíbrio0,0pp", "contenção-30,0pp"]
+
+    async def steps(pilot) -> None:
+        check_new_texts(world, width)
+
+    scenario(world, steps, size=(width, 100))
+
+
+def test_health_query_has_its_own_timer_and_never_blocks_the_panel(state) -> None:
+    """Issue #15, CA18."""
+    store(state, Harness.CODEX_CLI)
+    world = World()
+
+    def queries() -> int:
+        return world.spawned().count("health")
+
+    async def steps(pilot) -> None:
+        first = world.children[-1]
+        assert first.argv == [sys.executable, "-I", "-m", "metreo", "health", "collect"]
+        world.finish(*COMMANDS.values())
+        await world.advance(pilot, 100)
+        await pilot.press("r")
+        assert queries() == 1  # ainda roda: nem o `r` a duplica
+        assert world.collections.running == frozenset(COMMANDS)
+        codex = card(world.app, Harness.CODEX_CLI)
+        store_health(state, health(HealthState.DEGRADED, now=world.now))
+        assert "provedor OpenAI: desconhecido" in screen_text(codex)
+        world.finish("health", code=1)
+        await world.advance(pilot, 0.2)
+        assert "provedor OpenAI: degradado" in screen_text(codex)
+        assert "42%" in screen_text(codex)
+        assert "sem nova coleta" not in footer(world.app)
+        world.finish(*COMMANDS.values())
+        await pilot.press("r")
+        assert queries() == 2
+        world.finish(*PROCESSES)
+        await world.advance(pilot, 79.7)  # 180 s desde a abertura: o `r` não reiniciou
+        assert queries() == 2
+        await world.advance(pilot, 0.1)
+        assert queries() == 3
+        store_health(state, health(HealthState.MAJOR_OUTAGE, now=world.now))
+        await world.advance(pilot, 15)
+        assert "provedor OpenAI: interrupção geral" in screen_text(codex)
+        assert world.app.is_running
+
+    scenario(world, steps)
+
+
+def test_health_query_that_cannot_start_keeps_the_panel_open() -> None:
+    """Issue #15, CA18."""
+    world = World()
+    spawn = world.spawn
+
+    def failing(argv, **kwargs):
+        if argv[-2] == "health":
+            raise OSError
+        return spawn(argv, **kwargs)
+
+    world.collections._spawn = failing
+
+    async def steps(pilot) -> None:
+        await world.advance(pilot, 180)
+        assert world.app.is_running
+        assert not world.app.failed
+
+    scenario(world, steps)
 
 
 def test_layout_follows_the_width_without_cutting(state) -> None:
@@ -412,8 +546,8 @@ def test_quit_waits_for_the_collections_up_to_6_seconds() -> None:
 
     scenario(world, steps)
     world.collections.wait()
-    assert len(world.children) == 3
-    assert [child.terminated for child in world.children] == [1, 1, 1]
+    assert len(world.children) == 4
+    assert [child.terminated for child in world.children] == [1, 1, 1, 1]
 
 
 def test_quit_ends_as_soon_as_the_collections_finish() -> None:
@@ -423,7 +557,7 @@ def test_quit_ends_as_soon_as_the_collections_finish() -> None:
     async def steps(pilot) -> None:
         await pilot.press("q")
         assert world.app.return_code is None
-        world.finish(*COMMANDS.values(), code=143)
+        world.finish(*PROCESSES, code=143)
         await world.advance(pilot, 0.2)
         assert world.app.return_code == 0
 

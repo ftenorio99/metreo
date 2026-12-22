@@ -6,6 +6,7 @@ from datetime import timedelta
 import pytest
 
 from metreo.core.presentation import FAILURE_TEXTS, STATE_TEXTS, format_local
+from metreo.core.provider_health import HARNESS_PROVIDER, HealthState, Provider, Scope
 from metreo.core.snapshot import (
     Availability,
     Blocking,
@@ -14,9 +15,14 @@ from metreo.core.snapshot import (
     FailureReason,
     Harness,
     Precision,
+    WindowKind,
 )
 from metreo.interfaces.cli import status
 from metreo.interfaces.tui.cards import (
+    COINCIDENCE_SYMBOL,
+    CONDITION_SYMBOLS,
+    HEALTH_SYMBOLS,
+    INCIDENT_SYMBOL,
     MARK_SYMBOLS,
     NEVER_COLLECTED_SYMBOL,
     READ_ERROR_SYMBOL,
@@ -25,15 +31,24 @@ from metreo.interfaces.tui.cards import (
     card_text,
 )
 from metreo.storage.snapshots import ReadError, SnapshotRead
-from test_status_cli import NOW, metric, reads, snapshot
+from test_status_cli import (
+    NOW,
+    PRD_SCENARIOS,
+    health,
+    healths,
+    incident,
+    metric,
+    reads,
+    snapshot,
+)
 
 CODEX = Harness.CODEX_CLI
 AGY = Harness.ANTIGRAVITY
 
 
-def card(stored=None, harness=CODEX, *, error=None, width=100, bar_cells=20):
+def card(stored=None, harness=CODEX, *, error=None, width=100, bar_cells=20, health=None):
     read = SnapshotRead(stored, error)
-    return card_text(harness, read, NOW, width=width, bar_cells=bar_cells)
+    return card_text(harness, read, NOW, width=width, bar_cells=bar_cells, health=health)
 
 
 def windows(text) -> list[str]:
@@ -71,13 +86,16 @@ def test_lists_every_window_under_its_group() -> None:
         "● ok",
         "fonte: comando /usage do agy",
         "",
-        "5h      ██████████░░░░░░░░░░ 50%",
+        "5h      ████████┃██░░░░░░░░░░ 50%",
         f"  renova em {format_local(plain.identity.resets_at)} · faltam 2h13m",
+        "  ICS 22,6 %/h · saldo ideal 44,3% · ▲ folga +5,7 pp",
         "claude",
-        "5h      ████████████████░░░░ 80%",
+        "5h      ████████┃████████░░░░ 80%",
         f"  renova em {format_local(five.identity.resets_at)} · faltam 2h13m",
-        "7d      ██████░░░░░░░░░░░░░░ 30%",
+        "  ICS 36,1 %/h · saldo ideal 44,3% · ▲ folga +35,7 pp",
+        "7d      ██████░░░░░░░░░░░░░┃░ 30%",
         f"  renova em {format_local(week.identity.resets_at)} · faltam 6d23h · mais restritiva",
+        "  ICS 4,3 %/dia · saldo ideal 99,4% · ▼ contenção -69,4 pp",
     ]
 
 
@@ -100,7 +118,11 @@ def test_window_without_value_or_reset() -> None:
     """CA5: sem valor não há barra; sem `resets_at`, nem horário nem contagem."""
     empty = metric(value=None, resets_in=None, availability=Availability.UNAVAILABLE)
     body = card(snapshot(CODEX, empty)).body
-    assert body.splitlines()[-2:] == ["5h      --", "  × indisponível"]
+    assert body.splitlines()[-3:] == [
+        "5h      --",
+        "  × indisponível",
+        "  ICS indisponível · sem leitura válida",
+    ]
 
 
 def test_estimated_and_already_renewed_window() -> None:
@@ -261,3 +283,271 @@ def test_every_harness_state_has_its_own_symbol_and_label() -> None:
     symbols = [*STATE_SYMBOLS.values(), NEVER_COLLECTED_SYMBOL, READ_ERROR_SYMBOL]
     assert len(set(symbols)) == len(symbols)
     assert len(set(MARK_SYMBOLS.values())) == len(MARK_SYMBOLS)
+
+
+# Issue #15: ICS, marcador e saúde do provedor
+
+
+@pytest.mark.parametrize(("window", "line"), PRD_SCENARIOS)
+def test_card_shows_the_same_index_as_status_with_a_symbol(window, line) -> None:
+    """Issue #15, CA2."""
+    rate, ideal, condition = line.split("; ")
+    symbol = {"folga": "▲", "equilíbrio": "=", "contenção": "▼"}[condition.split()[0]]
+    assert f"  {rate} · {ideal} · {symbol} {condition}" in windows(card(snapshot(CODEX, window)))
+    assert set(CONDITION_SYMBOLS.values()) == {"▲", "=", "▼"}
+
+
+def rolling():
+    window = metric()
+    identity = replace(
+        window.identity, window="rolling", window_kind=WindowKind.ROLLING, window_duration=None
+    )
+    return replace(window, identity=identity)
+
+
+@pytest.mark.parametrize(
+    ("window", "reason"),
+    [
+        (rolling(), "janela móvel ou desconhecida"),
+        (metric(window="monthly"), "duração da janela desconhecida"),
+        (metric(availability=Availability.UNAVAILABLE), "sem leitura válida"),
+        (metric(resets_in=None), "renovação desconhecida"),
+        (metric(resets_in=timedelta(minutes=-1)), "renovação já passou"),
+        (metric(age=timedelta(seconds=181)), "leitura antiga"),
+        (metric(resets_in=timedelta(hours=6)), "renovação além da duração"),
+    ],
+)
+def test_index_without_calculation_shows_only_the_reason(window, reason) -> None:
+    """Issue #15, CA3: nas duas interfaces, sem taxa, saldo ideal nem condição."""
+    stored = snapshot(CODEX, window)
+    summary = status.render_summary(reads(codex_cli=stored), NOW)
+    body = card(stored).body
+    assert f"ICS indisponível; {reason}" in summary
+    assert f"ICS indisponível · {reason}" in " ".join(body.split())
+    for text in (summary, body):
+        assert not any(word in text for word in ("%/", "saldo ideal", "folga", "contenção", "┃"))
+
+
+def test_blocked_window_still_shows_the_index() -> None:
+    """Issue #15, CA5."""
+    stored = snapshot(CODEX, metric(blocking=Blocking.BLOCKED))
+    lines = status.render_summary(reads(codex_cli=stored), NOW).splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith("  5h:"))
+    assert "bloqueado" in lines[index]
+    assert lines[index + 1].startswith("    ICS 18,9 %/h")
+    body = "\n".join(windows(card(stored)))
+    assert "■ bloqueado" in body
+    assert "ICS 18,9 %/h" in body
+
+
+@pytest.mark.parametrize(
+    ("remaining", "ideal", "drawn"),
+    [
+        (75, 50, "█████┃██░░░"),
+        (20, 50, "██░░░┃░░░░░"),
+        (50, 100, "█████░░░░░┃"),
+        (75, None, "███████░░░"),
+    ],
+)
+def test_bar_marks_the_ideal_balance_between_cells(remaining, ideal, drawn) -> None:
+    """Issue #15, CA6."""
+    assert bar(remaining, 10, ideal) == drawn
+
+
+@pytest.mark.parametrize("cells", [10, 20])
+def test_bar_marker_never_contradicts_the_numbers(cells) -> None:
+    """Issue #15, CA7: restante de 0 a 100 contra ideal acima de 0 até 100."""
+    values = [step / 2 for step in range(201)] + [0.001, 99.999]
+    for remaining in values:
+        for ideal in (value for value in values if value > 0):
+            text = bar(remaining, cells, ideal)
+            marker, filled = text.index("┃"), text.count("█")
+            assert len(text) == cells + 1
+            if remaining >= ideal:
+                assert marker <= filled, (remaining, ideal, text)
+            if remaining <= ideal:
+                assert marker >= filled, (remaining, ideal, text)
+
+
+PAGES = {
+    Harness.CLAUDE_CODE: ("Anthropic", "https://status.claude.com"),
+    CODEX: ("OpenAI", "https://status.openai.com"),
+    Harness.OPENCODE_GO: ("OpenCode", "https://status.opencode.ai"),
+    AGY: ("Google", None),
+}
+
+
+def provider_block(
+    stored=None, harness=CODEX, *, record=None, error=None, read_error=None, width=300
+) -> str:
+    """O bloco do provedor no cartão, numa linha só."""
+    value = read_error or record
+    name = HARNESS_PROVIDER[harness].value
+    reads_of = healths(**({} if value is None else {name: value}))
+    health_read = reads_of[HARNESS_PROVIDER[harness]]
+    body = card(stored, harness, error=error, width=width, health=health_read).body
+    return " ".join(body.rsplit("\n\n", 1)[-1].split())
+
+
+@pytest.mark.parametrize("harness", list(PAGES))
+def test_every_harness_shows_its_provider(harness) -> None:
+    """Issue #15, CA8: também sem snapshot, em falha, desabilitado ou ilegível."""
+    name, _ = PAGES[harness]
+    expected = f"provedor {name}: desconhecido"
+    cases = [
+        {},
+        {"error": ReadError.CORRUPT_STATE},
+        {"stored": snapshot(harness, state=CollectorStatus.FAILED)},
+        {"stored": snapshot(harness, state=CollectorStatus.DISABLED)},
+    ]
+    for case in cases:
+        assert expected in provider_block(harness=harness, **case)
+        read = case.get("error") or case.get("stored")
+        by_harness = {} if read is None else {harness.value: read}
+        summary = status.render_summary(reads(**by_harness), NOW, healths())
+        block = summary.split("\n\n")[list(Harness).index(harness)]
+        assert block.splitlines()[-1].startswith(f"  {expected}; ")
+
+
+@pytest.mark.parametrize(
+    ("state", "text", "linked"),
+    [
+        (HealthState.OPERATIONAL, "operacional", False),
+        (HealthState.MAINTENANCE, "em manutenção", True),
+        (HealthState.DEGRADED, "degradado", True),
+        (HealthState.PARTIAL_OUTAGE, "interrupção parcial", True),
+        (HealthState.MAJOR_OUTAGE, "interrupção geral", True),
+    ],
+)
+def test_provider_state_and_official_page(state, text, linked) -> None:
+    """Issue #15, CA8: a página oficial só fora do `operacional`."""
+    for harness in (Harness.CLAUDE_CODE, CODEX, Harness.OPENCODE_GO):
+        name, page = PAGES[harness]
+        record = health(state, provider=HARNESS_PROVIDER[harness])
+        block = provider_block(harness=harness, record=record)
+        link = f" · página oficial: {page}" if linked else ""
+        assert block == f"{HEALTH_SYMBOLS[state]} provedor {name}: {text}{link}"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "cause"),
+    [
+        ({"harness": AGY}, "sem fonte pública oficial"),
+        ({}, "nunca consultado; rode `metreo health collect`"),
+        (
+            {"read_error": ReadError.CORRUPT_STATE},
+            "erro de leitura (arquivo corrompido ou de outra versão)",
+        ),
+        ({"read_error": ReadError.UNREADABLE}, "erro de leitura (sem acesso ao arquivo)"),
+        (
+            {"record": health(age=timedelta(minutes=15, seconds=1))},
+            "última consulta válida há mais de 15 minutos "
+            f"({format_local(NOW - timedelta(minutes=15, seconds=1))})",
+        ),
+        (
+            {"record": health(age=timedelta(minutes=-1))},
+            f"última consulta válida no futuro ({format_local(NOW + timedelta(minutes=1))})",
+        ),
+        ({"record": health(HealthState.UNKNOWN)}, "a fonte não informou o estado"),
+    ],
+)
+def test_unknown_provider_always_says_why(kwargs, cause) -> None:
+    """Issue #15, CA9."""
+    block = provider_block(**kwargs)
+    assert block.startswith("¿ provedor ")
+    assert block.endswith(f": desconhecido · {cause}")
+
+
+def test_failed_query_is_reported_with_the_state_still_valid() -> None:
+    """Issue #15, CA9: com 15 minutos exatos, vale o estado gravado."""
+    failure = FailureReason.NETWORK_ERROR
+    record = health(age=timedelta(minutes=15), failure=failure)
+    assert provider_block(record=record) == (
+        "✓ provedor OpenAI: operacional · última consulta falhou: erro de rede"
+    )
+    record = health(age=timedelta(hours=1), failure=failure)
+    block = provider_block(record=record)
+    assert "desconhecido · última consulta válida há mais de 15 minutos" in block
+    assert block.endswith("última consulta falhou: erro de rede")
+
+
+def test_open_incident_shows_title_start_link_and_scope() -> None:
+    """Issue #15, CA10."""
+    item = incident(title=None, scope=Scope.PROVIDER)
+    block = provider_block(record=health(HealthState.DEGRADED, item))
+    assert (
+        f"{INCIDENT_SYMBOL} incidente: sem título · início {format_local(item.started_at)} · "
+        f"a fonte não diz se afeta este harness · {item.link}"
+    ) in block
+    component = provider_block(record=health(HealthState.DEGRADED, incident()))
+    assert "não diz se afeta" not in component
+    assert "incidente" not in provider_block(
+        record=health(HealthState.DEGRADED, incident(), age=timedelta(minutes=16))
+    )
+
+
+def test_at_most_three_incidents_coinciding_first() -> None:
+    """Issue #15, CA10: os que coincidem, mesmo resolvidos, e depois os abertos recentes."""
+    signal = NOW - timedelta(hours=2)
+    stored = replace(
+        snapshot(CODEX, state=CollectorStatus.FAILED),
+        last_attempt_at=signal,
+    )
+    old = incident(
+        "old", "coincide resolvido", started=timedelta(hours=3), resolved=timedelta(hours=1)
+    )
+    gone = incident(
+        "gone", "resolvido antes", started=timedelta(hours=9), resolved=timedelta(hours=8)
+    )
+    open_ones = [
+        incident(f"open{n}", f"aberto {n}", started=timedelta(minutes=10 * n)) for n in (4, 3, 2, 1)
+    ]
+    block = provider_block(stored, record=health(HealthState.DEGRADED, *open_ones, gone, old))
+
+    shown = [piece for piece in block.split(f"{INCIDENT_SYMBOL} ")[1:]]
+    assert [piece.split(" · ")[0] for piece in shown] == [
+        "incidente: coincide resolvido",
+        "incidente: aberto 1",
+        "incidente: aberto 2",
+    ]
+    assert f"resolvido {format_local(NOW - timedelta(hours=1))}" in shown[0]
+    assert "e mais 2 incidentes" in block
+    assert "resolvido antes" not in block
+
+
+def test_coincidence_names_the_signal_without_a_cause() -> None:
+    """Issue #15, CA14."""
+    window = metric(blocking=Blocking.BLOCKED, group="gpt", availability=Availability.UNAVAILABLE)
+    stored = snapshot(CODEX, window, state=CollectorStatus.FAILED)
+    record = health(
+        HealthState.DEGRADED,
+        incident("a", "mais antigo", started=timedelta(hours=2)),
+        incident("b", "mais recente", started=timedelta(hours=1)),
+    )
+    block = provider_block(stored, record=record)
+    summary = status.render_summary(reads(codex_cli=stored), NOW, healths(openai=record))
+    for signal in ("falha na coleta (tempo esgotado)", "bloqueio na janela gpt 5h"):
+        pieces = [
+            "coincidência temporal",
+            signal,
+            f"em {format_local(NOW)}",
+            "incidente: mais recente e mais 1",
+            "não indica causa",
+        ]
+        assert f"{COINCIDENCE_SYMBOL} {' · '.join(pieces)}" in block
+        assert f"  {'; '.join(pieces)}" in summary.splitlines()
+    for text in (block, summary):
+        assert not any(word in text.lower() for word in ("causou", "causado", "por causa"))
+
+
+def test_provider_symbols_are_distinct() -> None:
+    """Issue #15, CA20: estados, condições, incidente e coincidência sem depender de cor."""
+    symbols = [
+        *HEALTH_SYMBOLS.values(),
+        *CONDITION_SYMBOLS.values(),
+        INCIDENT_SYMBOL,
+        COINCIDENCE_SYMBOL,
+    ]
+    assert len(set(symbols)) == len(symbols)
+    assert set(HEALTH_SYMBOLS) == set(HealthState)
+    assert Provider.GOOGLE is HARNESS_PROVIDER[AGY]

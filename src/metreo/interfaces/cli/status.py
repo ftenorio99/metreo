@@ -8,6 +8,7 @@ import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
+from metreo.collectors.provider_status import SOURCES
 from metreo.core.bottleneck import has_renewed, most_restrictive
 from metreo.core.presentation import (
     EMPTY_MARKS,
@@ -21,10 +22,17 @@ from metreo.core.presentation import (
     format_percent,
     metric_marks,
 )
+from metreo.core.provider_health import HARNESS_PROVIDER, Provider, current_state
+from metreo.core.provider_health import to_dict as health_to_dict
 from metreo.core.serialization import to_display_dict
 from metreo.core.snapshot import CollectorSnapshot, CollectorStatus, Harness, QuotaMetric
 from metreo.core.staleness import DEFAULT_POLICIES
+from metreo.intelligence.coincidence import find_coincidences
+from metreo.intelligence.presentation import index_pieces, provider_entries
+from metreo.intelligence.sustainable_index import SustainableIndex, evaluate_sustainable_index
 from metreo.storage import files
+from metreo.storage.provider_health import HealthRead
+from metreo.storage.provider_health import read_all as read_health
 from metreo.storage.snapshots import ReadError, SnapshotRead, read_all
 
 FORMAT_VERSION = 1
@@ -38,6 +46,7 @@ _SHORT_NAMES = {
 }
 
 Reads = Mapping[Harness, SnapshotRead]
+Health = Mapping[Provider, HealthRead]
 
 
 def _compact_text(read: SnapshotRead, now: datetime, countdown: bool) -> str:
@@ -58,14 +67,14 @@ def _compact_text(read: SnapshotRead, now: datetime, countdown: bool) -> str:
     return " ".join(parts + metric_marks(snapshot, metric, now))
 
 
-def render_statusline(reads: Reads, now: datetime) -> str:
+def render_statusline(reads: Reads, now: datetime, health: Health | None = None) -> str:
     return " | ".join(
         f"{_SHORT_NAMES[harness][0]} {_compact_text(read, now, countdown=True)}"
         for harness, read in reads.items()
     )
 
 
-def render_tmux(reads: Reads, now: datetime) -> str:
+def render_tmux(reads: Reads, now: datetime, health: Health | None = None) -> str:
     return " | ".join(
         f"{_SHORT_NAMES[harness][1]} {_compact_text(read, now, countdown=False)}"
         for harness, read in reads.items()
@@ -92,13 +101,17 @@ def _window_line(
     return "  " + "; ".join(parts)
 
 
-def _summary_block(harness: Harness, read: SnapshotRead, now: datetime) -> str:
+def _index(snapshot: CollectorSnapshot, metric: QuotaMetric, now: datetime) -> SustainableIndex:
+    return evaluate_sustainable_index(metric, DEFAULT_POLICIES[snapshot.harness], now)
+
+
+def _collector_lines(harness: Harness, read: SnapshotRead, now: datetime) -> list[str]:
     name = HARNESS_NAMES[harness]
     if read.error is not None:
-        return f"{name}: {READ_ERROR_TEXTS[read.error]}"
+        return [f"{name}: {READ_ERROR_TEXTS[read.error]}"]
     snapshot = read.snapshot
     if snapshot is None:
-        return f"{name}: {NEVER_COLLECTED}; rode `{FIRST_READ_COMMANDS[harness]}`"
+        return [f"{name}: {NEVER_COLLECTED}; rode `{FIRST_READ_COMMANDS[harness]}`"]
     state = STATE_TEXTS[snapshot.status]
     if snapshot.failure_reason is not None:
         state += f" ({snapshot.failure_reason.value})"
@@ -108,32 +121,104 @@ def _summary_block(harness: Harness, read: SnapshotRead, now: datetime) -> str:
     if snapshot.last_attempt_at is not None:
         lines.append(f"  última tentativa: {format_local(snapshot.last_attempt_at)}")
     chosen = most_restrictive(snapshot.metrics, now)
-    lines.extend(
-        _window_line(snapshot, metric, now, metric is chosen) for metric in snapshot.metrics
+    for metric in snapshot.metrics:
+        lines.append(_window_line(snapshot, metric, now, metric is chosen))
+        lines.append("    " + "; ".join(index_pieces(_index(snapshot, metric, now))))
+    return lines
+
+
+def _provider_lines(
+    harness: Harness, read: SnapshotRead, health: HealthRead, now: datetime
+) -> list[str]:
+    source = SOURCES.get(HARNESS_PROVIDER[harness])
+    entries = provider_entries(
+        harness,
+        read.snapshot,
+        health.health,
+        health.error,
+        None if source is None else source.page,
+        now,
     )
-    return "\n".join(lines)
+    return ["  " + "; ".join(entry.pieces) for entry in entries]
 
 
-def render_summary(reads: Reads, now: datetime) -> str:
-    return "\n\n".join(_summary_block(harness, read, now) for harness, read in reads.items())
+def render_summary(reads: Reads, now: datetime, health: Health | None = None) -> str:
+    """Sem `health`, só os coletores."""
+    blocks = []
+    for harness, read in reads.items():
+        lines = _collector_lines(harness, read, now)
+        if health is not None:
+            lines.extend(_provider_lines(harness, read, health[HARNESS_PROVIDER[harness]], now))
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
-def render_json(reads: Reads, now: datetime) -> str:
+def _utc_text(moment: datetime) -> str:
+    return moment.astimezone(UTC).replace(tzinfo=None).isoformat(timespec="microseconds") + "Z"
+
+
+def _index_document(index: SustainableIndex) -> dict:
+    identity = index.identity
+    return {
+        "account": identity.account,
+        "limit_group": identity.limit_group,
+        "window": identity.window,
+        "unit": index.unit,
+        "reference_rate": index.reference_rate,
+        "sustainable_rate": index.sustainable_rate,
+        "ideal_balance": index.ideal_balance,
+        "margin": index.margin,
+        "relative_index": index.relative_index,
+        "condition": index.condition,
+        "unavailable_reason": index.unavailable_reason,
+    }
+
+
+def _harness_document(harness: Harness, read: SnapshotRead, health: Health, now: datetime) -> dict:
+    snapshot = read.snapshot
+    coincidences = find_coincidences(snapshot, health[HARNESS_PROVIDER[harness]].health, now)
+    return {
+        "harness": harness.value,
+        "error": None if read.error is None else read.error.value,
+        "snapshot": None if snapshot is None else to_display_dict(snapshot, DEFAULT_POLICIES, now),
+        "sustainable_index": None
+        if snapshot is None
+        else [_index_document(_index(snapshot, metric, now)) for metric in snapshot.metrics],
+        "coincidences": [
+            {
+                "signal": item.signal,
+                "failure_reason": item.failure_reason,
+                "limit_group": item.limit_group,
+                "window": item.window,
+                "at": _utc_text(item.at),
+                "incident_ids": [incident.id for incident in item.incidents],
+            }
+            for item in coincidences
+        ],
+    }
+
+
+def _provider_document(provider: Provider, read: HealthRead, now: datetime) -> dict:
+    # O Google não tem fonte, e por isso não tem registro gravado.
+    stored = None if provider is Provider.GOOGLE else read.health
+    return {
+        "provider": provider.value,
+        "error": None if read.error is None else read.error.value,
+        "current_state": current_state(read.health, now).value,
+        "health": None if stored is None else health_to_dict(stored),
+    }
+
+
+def render_json(reads: Reads, now: datetime, health: Health | None = None) -> str:
     """Envelope versionado; mudança incompatível exige subir `FORMAT_VERSION`."""
-    utc = now.astimezone(UTC).replace(tzinfo=None)
+    health = health or {provider: HealthRead() for provider in Provider}
     document = {
         "format_version": FORMAT_VERSION,
-        "generated_at": utc.isoformat(timespec="microseconds") + "Z",
+        "generated_at": _utc_text(now),
         "harnesses": [
-            {
-                "harness": harness.value,
-                "error": None if read.error is None else read.error.value,
-                "snapshot": None
-                if read.snapshot is None
-                else to_display_dict(read.snapshot, DEFAULT_POLICIES, now),
-            }
-            for harness, read in reads.items()
+            _harness_document(harness, read, health, now) for harness, read in reads.items()
         ],
+        "providers": [_provider_document(provider, read, now) for provider, read in health.items()],
     }
     return json.dumps(document, ensure_ascii=False, indent=2)
 
@@ -156,16 +241,37 @@ def _error_line(harness: Harness, error: ReadError) -> str:
     return f"metreo: {path} não pôde ser lido; confira as permissões"
 
 
+def _health_error_line(provider: Provider, error: ReadError) -> str:
+    path = f"provider_health/{provider.value}/health.json"
+    if error is ReadError.CORRUPT_STATE:
+        return (
+            f"metreo: {path} está corrompido ou é de outra versão e foi preservado; "
+            'veja "Recuperação de estado local" no README'
+        )
+    return f"metreo: {path} não pôde ser lido; confira as permissões"
+
+
+# As linhas compactas não leem a saúde dos provedores.
+_WITH_HEALTH = (None, "json")
+
+
 def status(fmt: str | None, now: datetime | None = None) -> int:
-    """Imprime o estado no formato pedido; sai com 1 se algum snapshot não pôde ser lido."""
+    """Imprime o estado no formato pedido; sai com 1 se algum arquivo não pôde ser lido."""
     # Nenhuma mensagem inclui o texto de uma exceção: ele pode citar o conteúdo do estado.
     try:
         now = now or datetime.now(UTC)
-        reads = read_all(files.state_dir())
-        print(_RENDERERS[fmt](reads, now))
-        failed = [(harness, read.error) for harness, read in reads.items() if read.error]
-        for harness, error in failed:
-            print(_error_line(harness, error), file=sys.stderr)
+        state = files.state_dir()
+        reads = read_all(state)
+        health = read_health(state) if fmt in _WITH_HEALTH else {}
+        print(_RENDERERS[fmt](reads, now, health or None))
+        failed = [_error_line(harness, read.error) for harness, read in reads.items() if read.error]
+        failed += [
+            _health_error_line(provider, read.error)
+            for provider, read in health.items()
+            if read.error
+        ]
+        for line in failed:
+            print(line, file=sys.stderr)
     except Exception:
         print("metreo: erro interno do METREO", file=sys.stderr)
         return 1

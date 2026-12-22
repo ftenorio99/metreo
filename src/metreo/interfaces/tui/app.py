@@ -15,9 +15,12 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from metreo.core.presentation import HARNESS_NAMES
+from metreo.core.provider_health import HARNESS_PROVIDER, Provider
 from metreo.core.snapshot import Harness
 from metreo.core.staleness import DEFAULT_POLICIES
 from metreo.storage import files
+from metreo.storage.provider_health import HealthRead
+from metreo.storage.provider_health import read_all as read_health
 from metreo.storage.snapshots import SnapshotRead, read_all
 
 from .cards import card_text
@@ -25,6 +28,7 @@ from .collection import COMMANDS, Collections
 
 CYCLE_SECONDS = 60.0
 READ_SECONDS = 15.0
+HEALTH_SECONDS = 180.0
 TICK_SECONDS = 0.2
 # As quatro políticas têm a mesma idade máxima.
 _MAX_AGE_SECONDS = max(p.max_age for p in DEFAULT_POLICIES.values()).total_seconds()
@@ -39,7 +43,8 @@ _SIGNAL_CODES = {signal.SIGINT: 0, signal.SIGTERM: 143, signal.SIGHUP: 129}
 
 
 # A cor só reforça o símbolo e o rótulo, que já dizem o estado.
-_TONES = {"ansi_green": "●", "ansi_yellow": "◌○◷≈◐□?", "ansi_red": "✗■!"}
+# `✓` (operacional) e `¿` (desconhecido) ficam sem destaque.
+_TONES = {"ansi_green": "●▲=", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖"}
 
 HELP_TEXT = f"""\
 Teclas
@@ -71,6 +76,21 @@ OpenCode Go
 
 O painel coleta ao abrir e a cada {CYCLE_SECONDS:.0f} s.
 Uma leitura fica `antigo` depois de {_MAX_AGE_SECONDS:.0f} s.
+
+Ritmo sustentável (ICS)
+  O ritmo que gastaria o que resta exatamente até a renovação.
+  ┃ na barra marca o saldo ideal: o que restaria num gasto uniforme.
+  ▲ folga       resta mais que o saldo ideal
+  = equilíbrio  até 1 pp acima ou abaixo dele
+  ▼ contenção   resta menos que o saldo ideal
+  O ICS não garante consumo futuro. Uma taxa alta perto da
+  renovação não é franquia adicional.
+
+Saúde dos provedores
+  Origem: páginas de status oficiais.
+  O painel consulta ao abrir, a cada {HEALTH_SECONDS:.0f} s e no `r`.
+  Intervalo mínimo entre consultas: 120 s.
+  Coincidência temporal não indica causa.
 """
 
 
@@ -140,7 +160,8 @@ class MetreoApp(App[None]):
         self._monotonic = monotonic
         self._reads: dict[Harness, SnapshotRead] = {}
         self._now = clock()
-        self._next_cycle = self._next_read = 0.0
+        self._next_cycle = self._next_read = self._next_health = 0.0
+        self._health: dict[Provider, HealthRead] = {}
         self._focused_card: int | None = None
         # `r` em andamento: `last_attempt_at` de cada harness na hora do pedido.
         self._requested: dict[Harness, datetime | None] = {}
@@ -171,7 +192,9 @@ class MetreoApp(App[None]):
         # O que está gravado aparece antes de qualquer coleta.
         self._read()
         self._cycle()
+        self.collections.start_health()
         self._next_cycle = now + CYCLE_SECONDS
+        self._next_health = now + HEALTH_SECONDS
         self.set_interval(TICK_SECONDS, self.tick)
 
     def on_resize(self, event: events.Resize) -> None:
@@ -185,15 +208,19 @@ class MetreoApp(App[None]):
                 self.exit(return_code=self._exit_code)
             return
         done = self.collections.reap()
+        health_done = self.collections.reap_health()
         now = self._monotonic()
         read_due = now >= self._next_read
         if read_due:
             self._next_read = now + READ_SECONDS
-        if done or read_due:
+        if done or health_done or read_due:
             self._read(done)
         if now >= self._next_cycle:
             self._next_cycle = now + CYCLE_SECONDS
             self._cycle()
+        if now >= self._next_health:
+            self._next_health = now + HEALTH_SECONDS
+            self.collections.start_health()
 
     def action_refresh_now(self) -> None:
         if self._exit_code is not None:
@@ -201,6 +228,7 @@ class MetreoApp(App[None]):
         self._read()
         requested = {harness: self._last_attempt(harness) for harness in COMMANDS}
         self._cycle()
+        self.collections.start_health()
         self._requested = requested
 
     def action_help(self) -> None:
@@ -243,7 +271,9 @@ class MetreoApp(App[None]):
         return None if snapshot is None else snapshot.last_attempt_at
 
     def _read(self, done: list[Harness] | None = None) -> None:
-        self._reads = read_all(files.state_dir())
+        state = files.state_dir()
+        self._reads = read_all(state)
+        self._health = read_health(state)
         self._now = self._clock()
         for harness in done or ():
             if harness in self._requested:
@@ -272,6 +302,7 @@ class MetreoApp(App[None]):
                 width=inner,
                 bar_cells=bar_cells,
                 collecting=harness in running,
+                health=self._health[HARNESS_PROVIDER[harness]],
             )
             content = _toned(Content.styled(text.highlight, "bold"))
             if text.body:
