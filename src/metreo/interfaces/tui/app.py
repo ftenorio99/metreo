@@ -1,6 +1,7 @@
 """Painel Textual: quatro cartões lidos do estado compartilhado, operados por teclado."""
 
 import asyncio
+import re
 import signal
 import time
 from collections.abc import Callable
@@ -45,6 +46,10 @@ _SIGNAL_CODES = {signal.SIGINT: 0, signal.SIGTERM: 143, signal.SIGHUP: 129}
 # A cor só reforça o símbolo e o rótulo, que já dizem o estado.
 # `✓` (operacional) e `¿` (desconhecido) ficam sem destaque.
 _TONES = {"ansi_green": "●▲=", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖"}
+
+# O símbolo só vale onde o cartão o põe: no início da linha, com ou sem o recuo, ou depois de
+# ` · `. No meio de um título de incidente, `!` e `?` são só pontuação.
+_SYMBOL_PLACE = r"(?:(?<=^)|(?<=^  )|(?<= · ))"
 
 HELP_TEXT = f"""\
 Teclas
@@ -96,7 +101,8 @@ Saúde dos provedores
 
 def _toned(content: Content) -> Content:
     for color, symbols in _TONES.items():
-        content = content.highlight_regex(rf"[{symbols}] [^·\n]+", style=color)
+        pattern = re.compile(rf"{_SYMBOL_PLACE}[{symbols}] [^·\n]+", re.MULTILINE)
+        content = content.highlight_regex(pattern, style=color)
     return content
 
 
