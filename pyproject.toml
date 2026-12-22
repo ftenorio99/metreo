@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "METREO — AI Resource Intelligence"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "textual>=8.2.8,<9",
+]
 
 [project.scripts]
 metreo = "metreo.interfaces.cli.main:main"
