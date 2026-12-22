@@ -238,9 +238,13 @@ def check_layout(world, width: int) -> None:
     cells = 10 if width <= 48 else 20
     assert sum(codex.count(char) for char in "█░") == cells
     flat = " ".join(codex.split())
-    reset = format_local(world.reset)
-    for expected in ("<1%", reset, "faltam 2h", "bloqueado", "antigo", "mais restritiva"):
-        assert expected in flat, (width, expected, codex)
+    # No destaque e na linha da janela: um corte num deles não pode ficar escondido pelo outro.
+    for expected in ("<1%", format_local(world.reset), "faltam 2h", "bloqueado", "antigo"):
+        assert flat.count(expected) == 2, (width, expected, codex)
+    assert flat.count("mais restritiva") == 1, (width, codex)
+    renewed = screen_text(cards[2])
+    expected = f"renovação já passou ({format_local(world.renewed)})"
+    assert " ".join(renewed.split()).count(expected) == 2, (width, renewed)
 
 
 def test_layout_follows_the_width_without_cutting(state) -> None:
@@ -249,10 +253,13 @@ def test_layout_follows_the_width_without_cutting(state) -> None:
     tight = metric(
         value=0.5, now=now, age=timedelta(minutes=10), blocking=Blocking.BLOCKED, account=ACCOUNT
     )
+    renewed = metric(Harness.ANTIGRAVITY, now=now, resets_in=timedelta(minutes=-5))
     store(state, Harness.CODEX_CLI, tight)
+    store(state, Harness.ANTIGRAVITY, renewed)
     world = World()
     world.now = now
     world.reset = tight.identity.resets_at
+    world.renewed = renewed.identity.resets_at
 
     async def steps(pilot) -> None:
         for width in (104, 103, 49, 48, 40, 104):
@@ -261,6 +268,59 @@ def test_layout_follows_the_width_without_cutting(state) -> None:
             check_layout(world, width)
 
     scenario(world, steps, size=(104, 60))
+
+
+def test_quit_waits_for_the_collections_up_to_6_seconds() -> None:
+    """CA15: um `SIGTERM` por coleta, aviso na tela e espera limitada, sem `SIGKILL`."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        await pilot.press("q")
+        await pilot.pause()
+        assert footer(world.app).strip() == "encerrando coletas…"
+        await pilot.press("q", "r")
+        await world.advance(pilot, 5.9)
+        assert world.app.is_running
+        assert world.app.return_code is None
+        # `Child` não tem `kill`: um `SIGKILL` no fim do prazo quebraria o teste.
+        await world.advance(pilot, 0.1)
+        assert world.app.return_code == 0
+
+    scenario(world, steps)
+    world.collections.wait()
+    assert len(world.children) == 3
+    assert [child.terminated for child in world.children] == [1, 1, 1]
+
+
+def test_quit_ends_as_soon_as_the_collections_finish() -> None:
+    """CA15: sem esperar o prazo quando não resta coleta."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        await pilot.press("q")
+        assert world.app.return_code is None
+        world.finish(*COMMANDS.values(), code=143)
+        await world.advance(pilot, 0.2)
+        assert world.app.return_code == 0
+
+    scenario(world, steps)
+
+
+def test_interrupt_before_the_app_opens_exits_quietly(monkeypatch, capsys) -> None:
+    """CA15: `Ctrl+C` enquanto o Textual ainda carrega sai com 0 e sem traceback."""
+
+    def interrupt(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(app_module.MetreoApp, "run", interrupt)
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: True, raising=False)
+
+    with pytest.raises(SystemExit) as exit_info:
+        entry.run()
+
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("target", ["read_all", "card_text", "start_all"])
