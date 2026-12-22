@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
+from functools import wraps
 from pathlib import Path
 
 from metreo.collectors import opencode_go, secret_store
@@ -40,6 +41,8 @@ _KEY_FAILURE = {
     + "cofre de segredos indisponível; sem cofre, use "
     + opencode_go.ENV_VAR,
 }
+_CANCELLED = "opencode-go: operação cancelada"
+_NO_STORE = "opencode-go: cofre de segredos indisponível; sem cofre, use " + opencode_go.ENV_VAR
 _REJECTED = _AUTH + "a chave foi recusada pelo OpenCode Go"
 _ORIGIN = {KeySource.VARIABLE: "variável", KeySource.STORE: "cofre"}
 
@@ -194,35 +197,60 @@ def _failure_message(reason: FailureReason) -> str:
 # --- key ---------------------------------------------------------------------------------
 
 
+def _cancellable(command: Callable[[], int]) -> Callable[[], int]:
+    """Ctrl+C em qualquer ponto do comando, inclusive no `secret-tool` e na sonda."""
+
+    @wraps(command)
+    def run() -> int:
+        try:
+            return command()
+        except KeyboardInterrupt:
+            _say(_CANCELLED)
+            return 130
+
+    return run
+
+
+def _probe_after_failure() -> bool | None:
+    """Depois de uma falha: se a chave está ausente, ou `None` com o cofre indisponível."""
+    try:
+        return secret_store.is_absent(opencode_go.ATTRIBUTES, environ=os.environ)
+    except secret_store.SecretStoreError:
+        return None
+
+
+@_cancellable
 def key_set() -> int:
     """Lê a chave sem eco (terminal) ou do stdin e a grava no cofre."""
-    try:
-        if sys.stdin.isatty():
-            try:
-                value = getpass.getpass(PROMPT)
-            except EOFError:
-                _say("opencode-go: operação cancelada")
-                return 2
-        else:
-            data = sys.stdin.buffer.read(secret_store.MAX_SECRET_BYTES + 1)
-            if len(data) > secret_store.MAX_SECRET_BYTES:
-                _say("opencode-go: chave inválida")
-                return 2
-            value = data.decode("utf-8", "surrogateescape")
-            if value.endswith("\r\n"):
-                value = value[:-2]
-            elif value.endswith("\n"):
-                value = value[:-1]
-    except KeyboardInterrupt:
-        _say("opencode-go: operação cancelada")
-        return 130
+    if sys.stdin.isatty():
+        try:
+            value = getpass.getpass(PROMPT)
+        except EOFError:
+            _say(_CANCELLED)
+            return 2
+    else:
+        data = sys.stdin.buffer.read(secret_store.MAX_SECRET_BYTES + 1)
+        if len(data) > secret_store.MAX_SECRET_BYTES:
+            _say("opencode-go: chave inválida")
+            return 2
+        value = data.decode("utf-8", "surrogateescape")
+        if value.endswith("\r\n"):
+            value = value[:-2]
+        elif value.endswith("\n"):
+            value = value[:-1]
     if not opencode_go.valid_key(value):
         _say("opencode-go: chave inválida")
         return 2
     try:
         secret_store.store(opencode_go.ATTRIBUTES, opencode_go.LABEL, value, environ=os.environ)
+    except secret_store.SecretStoreUnavailable:
+        _say(_NO_STORE)
+        return 1
     except secret_store.SecretStoreError:
-        _say("opencode-go: não foi possível gravar no cofre de segredos")
+        if _probe_after_failure() is None:
+            _say(_NO_STORE)
+        else:
+            _say("opencode-go: não foi possível gravar no cofre de segredos")
         return 1
     message = "opencode-go: chave gravada no cofre de segredos"
     if os.environ.get(opencode_go.ENV_VAR):
@@ -231,17 +259,28 @@ def key_set() -> int:
     return 0
 
 
+@_cancellable
 def key_clear() -> int:
     """Remove do cofre a entrada do METREO."""
     try:
         secret_store.clear(opencode_go.ATTRIBUTES, environ=os.environ)
+    except secret_store.SecretStoreUnavailable:
+        _say(_NO_STORE)
+        return 1
     except secret_store.SecretStoreError:
-        _say("opencode-go: não foi possível remover a chave do cofre de segredos")
+        match _probe_after_failure():
+            case None:
+                _say(_NO_STORE)
+            case True:
+                _say("opencode-go: nenhuma chave do METREO no cofre")
+            case False:
+                _say("opencode-go: não foi possível remover a chave do cofre de segredos")
         return 1
     print("opencode-go: chave removida do cofre de segredos")
     return 0
 
 
+@_cancellable
 def key_status() -> int:
     """Informa de onde a chave viria, sem mostrá-la e sem chamar a API."""
     resolution = opencode_go.resolve_key(os.environ)

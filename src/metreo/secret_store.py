@@ -20,7 +20,7 @@ _CHUNK = 65_536
 
 
 class SecretStoreError(Exception):
-    """O cofre recusou a operação (código de saída diferente de 0)."""
+    """O cofre recusou a operação ou respondeu com erro."""
 
 
 class SecretStoreUnavailable(SecretStoreError):
@@ -42,15 +42,32 @@ def lookup(
     environ: Mapping[str, str],
     timeout: float = LOOKUP_TIMEOUT,
 ) -> str | None:
-    """Segredo sem um `\\n` final, ou `None` com código diferente de 0 ou stdout vazio."""
-    code, output = _run(environ, ["lookup", *attributes], None, timeout)
+    """Segredo sem um `\\n` final, ou `None` só quando a ausência é certa.
+
+    A ausência é o código 0 com stdout vazio, ou o código 1 em silêncio confirmado pela
+    sonda. Qualquer outra falha levanta `SecretStoreError`. O stderr serve só para saber se
+    está vazio: o conteúdo é descartado.
+    """
+    code, output, errors = _capture(environ, ["lookup", *attributes], timeout)
+    if code == 1 and not output and not errors:
+        if is_absent(attributes, environ=environ):
+            return None
+        raise SecretStoreError("item do cofre bloqueado ou inacessível")
     if code != 0:
-        return None
+        raise SecretStoreError("falha no cofre")
     if output.endswith(b"\n"):
         output = output[:-1]
     if not output:
         return None
     return output.decode("utf-8", "surrogateescape")
+
+
+def is_absent(attributes: Sequence[str], *, environ: Mapping[str, str]) -> bool:
+    """Se a sonda confirma que não há item com os atributos, sem ler nenhum segredo.
+
+    Levanta `SecretStoreError` quando a sonda não consegue responder.
+    """
+    return _probe_absence(attributes, environ)
 
 
 def store(
@@ -106,7 +123,7 @@ def _run(
     stdin: bytes | None,
     timeout: float,
 ) -> tuple[int, bytes]:
-    """Executa o `secret-tool` e devolve o código e o stdout, de até `MAX_SECRET_BYTES` bytes.
+    """Executa o `store` ou o `clear` e devolve o código e o stdout, com o stderr descartado.
 
     Um stdout maior levanta `SecretTooLarge` sem esperar o fim do processo.
     """
@@ -177,14 +194,23 @@ def _read_limited(process: subprocess.Popen, deadline: float) -> bytes:
     return b"".join(chunks)
 
 
-def lookup_strict(attributes: Sequence[str], *, environ: Mapping[str, str]) -> str | None:
-    """Busca distinguindo ausência de falha, sem divulgar a saída de erro do cofre."""
+def _capture(
+    environ: Mapping[str, str],
+    arguments: list[str],
+    timeout: float,
+) -> tuple[int, bytes, bytes]:
+    """Executa o `secret-tool` e devolve o código, o stdout e o stderr.
+
+    Um stdout acima de `MAX_SECRET_BYTES` levanta `SecretTooLarge`, e um stderr acima dele,
+    `SecretStoreError`, os dois sem esperar o fim do processo.
+    """
     executable = _executable(environ)
     if executable is None:
         raise SecretStoreUnavailable("secret-tool não encontrado")
+    deadline = time.monotonic() + timeout
     try:
         process = subprocess.Popen(
-            [executable, "lookup", *attributes],
+            [executable, *arguments],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -195,7 +221,6 @@ def lookup_strict(attributes: Sequence[str], *, environ: Mapping[str, str]) -> s
         raise SecretStoreUnavailable("secret-tool não pôde ser executado") from None
     stdout = bytearray()
     stderr = bytearray()
-    deadline = time.monotonic() + LOOKUP_TIMEOUT
     try:
         with selectors.DefaultSelector() as selector:
             for stream, buffer in ((process.stdout, stdout), (process.stderr, stderr)):
@@ -207,30 +232,22 @@ def lookup_strict(attributes: Sequence[str], *, environ: Mapping[str, str]) -> s
                 if remaining <= 0:
                     raise SecretStoreUnavailable("prazo do secret-tool estourado")
                 for selected, _ in selector.select(remaining):
-                    chunk = os.read(selected.fd, 65536)
+                    chunk = os.read(selected.fd, _CHUNK)
                     if not chunk:
                         selector.unregister(selected.fileobj)
-                    else:
-                        selected.data.extend(chunk)
-                        if len(selected.data) > MAX_SECRET_BYTES:
-                            raise SecretStoreError("saída do cofre acima do limite")
+                        continue
+                    selected.data.extend(chunk)
+                    if len(selected.data) > MAX_SECRET_BYTES:
+                        if selected.data is stdout:
+                            raise SecretTooLarge("segredo acima do limite")
+                        raise SecretStoreError("saída de erro do cofre acima do limite")
         try:
-            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            code = process.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             raise SecretStoreUnavailable("prazo do secret-tool estourado") from None
-        if code == 1 and not stdout and not stderr:
-            if _probe_absence(attributes, environ):
-                return None
-            raise SecretStoreError("item do cofre bloqueado ou inacessível")
-        if code != 0 or stderr or not stdout:
-            raise SecretStoreError("falha no cofre")
-        if stdout.endswith(b"\n"):
-            stdout = stdout[:-1]
-        try:
-            return stdout.decode("ascii")
-        except UnicodeDecodeError:
-            raise SecretStoreError("valor inválido no cofre") from None
+        return code, bytes(stdout), bytes(stderr)
     finally:
+        # Prazo, limite ou interrupção (inclusive um sinal): o processo não fica vivo.
         if process.poll() is None:
             process.kill()
             process.wait()
@@ -238,6 +255,26 @@ def lookup_strict(attributes: Sequence[str], *, environ: Mapping[str, str]) -> s
             process.stdout.close()
         if process.stderr:
             process.stderr.close()
+
+
+def lookup_strict(attributes: Sequence[str], *, environ: Mapping[str, str]) -> str | None:
+    """Busca distinguindo ausência de falha, sem divulgar a saída de erro do cofre."""
+    try:
+        code, stdout, stderr = _capture(environ, ["lookup", *attributes], LOOKUP_TIMEOUT)
+    except SecretTooLarge:
+        raise SecretStoreError("saída do cofre acima do limite") from None
+    if code == 1 and not stdout and not stderr:
+        if _probe_absence(attributes, environ):
+            return None
+        raise SecretStoreError("item do cofre bloqueado ou inacessível")
+    if code != 0 or stderr or not stdout:
+        raise SecretStoreError("falha no cofre")
+    if stdout.endswith(b"\n"):
+        stdout = stdout[:-1]
+    try:
+        return stdout.decode("ascii")
+    except UnicodeDecodeError:
+        raise SecretStoreError("valor inválido no cofre") from None
 
 
 def _probe_absence(attributes: Sequence[str], environ: Mapping[str, str]) -> bool:

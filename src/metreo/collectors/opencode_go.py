@@ -96,7 +96,7 @@ def resolve_key(
         return KeyResolution(None, KeySource.VARIABLE, KeyProblem.INVALID)
     try:
         found = lookup(ATTRIBUTES, environ=environ)
-    except secret_store.SecretStoreUnavailable:
+    except secret_store.SecretStoreError:
         return KeyResolution(None, KeySource.STORE, KeyProblem.STORE_UNAVAILABLE)
     except secret_store.SecretTooLarge:
         return KeyResolution(None, KeySource.STORE, KeyProblem.INVALID)
