@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
@@ -57,15 +58,15 @@ def state(tmp_path, monkeypatch):
     return tmp_path / "xdg" / "metreo"
 
 
-def write_snapshot(state, remaining=9, at=NOW):
-    metric = QuotaMetric(
+def quota_metric(remaining=9, at=NOW, *, window="5h", blocking=Blocking.FREE):
+    return QuotaMetric(
         identity=QuotaIdentity(
             harness=Harness.CODEX_CLI,
             account=ACCOUNT,
             limit_group=GROUP,
-            window="5h",
+            window=window,
             window_kind=WindowKind.FIXED,
-            window_duration=18000,
+            window_duration={"5h": 18000, "7d": 604800}[window],
             resets_at=NOW + timedelta(hours=4),
         ),
         remaining_percent=remaining,
@@ -73,9 +74,12 @@ def write_snapshot(state, remaining=9, at=NOW):
         precision=Precision.NATIVE,
         completeness=Completeness.COMPLETE,
         source=Source.CODEX_APP_SERVER,
-        blocking=Blocking.FREE,
+        blocking=blocking,
         observed_at=at,
     )
+
+
+def write_snapshot(state, remaining=9, at=NOW, *, metrics=None, status=CollectorStatus.OK):
     directory = state / "codex_cli"
     directory.mkdir(parents=True, exist_ok=True)
     snapshots.save_snapshot(
@@ -83,10 +87,10 @@ def write_snapshot(state, remaining=9, at=NOW):
         CollectorSnapshot(
             harness=Harness.CODEX_CLI,
             generation=1,
-            status=CollectorStatus.OK,
+            status=status,
             status_at=at,
             last_attempt_at=at,
-            metrics=(metric,),
+            metrics=metrics or (quota_metric(remaining, at),),
         ),
     )
 
@@ -154,6 +158,32 @@ def test_read_returns_what_the_last_refresh_left_without_writing(state):
     assert (identity.account, identity.limit_group) == (ACCOUNT, GROUP)
     (incident,) = [a for a in view.active if a.kind is AlertKind.INCIDENT_OPENED]
     assert incident.incident.title == TITLE
+
+
+def test_refresh_and_read_list_the_alerts_in_the_same_order(state):
+    windows = ("7d", "5h")
+    write_snapshot(state, metrics=tuple(quota_metric(50, window=w) for w in windows))
+    refresh()
+    blocked = [quota_metric(window=w, blocking=Blocking.BLOCKED) for w in windows]
+    write_snapshot(state, metrics=tuple(blocked))
+    view = refresh()
+    assert sorted(alert.kind for alert in view.active) == sorted(
+        [AlertKind.BLOCKED, AlertKind.QUOTA_CRITICAL, AlertKind.QUOTA_CRITICAL]
+    )
+    assert read() == view
+
+
+def test_disabled_harness_hides_its_alerts_without_a_new_event(state):
+    write_snapshot(state)
+    first = refresh()
+    assert [alert.kind for alert in first.active] == [AlertKind.QUOTA_CRITICAL]
+    metric = replace(quota_metric(), availability=Availability.UNAVAILABLE)
+    later = NOW + timedelta(seconds=1)
+    write_snapshot(state, at=later, metrics=(metric,), status=CollectorStatus.DISABLED)
+    for view in (refresh(later), read(later)):
+        assert view.quota_error is None
+        assert view.active == ()
+        assert [event.id for event in view.events] == [event.id for event in first.events]
 
 
 def test_events_reach_every_interface_for_a_day_and_one_claims_them(state):

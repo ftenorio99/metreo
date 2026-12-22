@@ -183,7 +183,8 @@ def build_view(
 ) -> tuple[tuple[ActiveAlert, ...], tuple[AlertEvent, ...]]:
     """Alertas ativos e eventos dos registros, com os dados atuais indexados por `key`."""
     now = to_utc(now, "now")
-    records = tuple(records)
+    # Ordem estável: a da avaliação e a do arquivo diferem.
+    records = sorted(records, key=lambda record: (type(record).__name__, str(record.key)))
     series, accounts, incidents = series or {}, accounts or {}, incidents or {}
     pace = any(isinstance(record, PaceSetting) for record in records)
     active: list[ActiveAlert] = []
