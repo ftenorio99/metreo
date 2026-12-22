@@ -20,6 +20,7 @@ from metreo.collectors.opencode_go import KeyProblem, KeySource, OpenCodeGoFailu
 from metreo.core.merge import CollectionResult, merge_snapshot
 from metreo.core.snapshot import CollectorStatus, FailureReason, Harness
 from metreo.storage import files
+from metreo.storage.records import CorruptState
 from metreo.storage.snapshots import load_snapshot_strict as load_snapshot
 from metreo.storage.snapshots import save_snapshot
 
@@ -31,6 +32,10 @@ _SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 _STATE_ERROR = "opencode-go: não foi possível acessar o estado do METREO"
 _INTERNAL_ERROR = "opencode-go: erro interno do METREO"
+_CORRUPT_STATE = (
+    "opencode-go: opencode_go/snapshot.json está corrompido ou é de outra versão e foi "
+    'preservado; veja "Recuperação de estado local" no README'
+)
 _AUTH = "opencode-go: falha na coleta (auth_error): "
 _KEY_FAILURE = {
     KeyProblem.MISSING: _AUTH
@@ -119,6 +124,9 @@ def _locked(directory: Path, force: bool, now: Callable[[], datetime], route: Ro
     try:
         with files.locked(lock, time.monotonic() + LOCK_SECONDS):
             previous = load_snapshot(path, Harness.OPENCODE_GO)
+    except CorruptState:
+        _say(_CORRUPT_STATE)
+        return 1
     except OSError:
         _say(_STATE_ERROR)
         return 1
@@ -149,6 +157,9 @@ def _locked(directory: Path, force: bool, now: Callable[[], datetime], route: Ro
             merged = merge_snapshot(stored, result, now())
             if merged is not stored:
                 save_snapshot(path, merged)
+    except CorruptState:
+        _say(_CORRUPT_STATE)
+        return 1
     except OSError:
         _say(_STATE_ERROR)
         return 1

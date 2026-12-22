@@ -89,10 +89,12 @@ def test_child_environment_is_allowlisted(monkeypatch):
     assert result == {"PATH": "/bin", "HOME": "/tmp", "https_proxy": "proxy"}
 
 
-def test_missing_executable_records_absent(tmp_path, monkeypatch):
+def test_missing_executable_records_absent(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert main(["antigravity", "collect", "--force"]) == 1
+    expected = "antigravity: agy não encontrado no PATH; indique-o com --agy\n"
+    assert capsys.readouterr() == ("", expected)
     snapshot = load_snapshot(
         tmp_path / "state/metreo/antigravity/snapshot.json", Harness.ANTIGRAVITY
     )
@@ -399,6 +401,66 @@ def _body(fraction=0.5, window="5h"):
             },
         }
     )
+
+
+CORRUPT = (
+    "antigravity: antigravity/snapshot.json está corrompido ou é de outra versão e foi "
+    'preservado; veja "Recuperação de estado local" no README\n'
+)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"{quebrado", b'{"schema_version": 999}', "outro-harness"],
+    ids=["corrompido", "versao", "outro-harness"],
+)
+def test_corrupted_snapshot_is_reported_and_preserved(tmp_path, monkeypatch, capsys, content):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    path = tmp_path / "state/metreo/antigravity/snapshot.json"
+    marker = tmp_path / "queried"
+    executable = tmp_path / "agy"
+    fake_agy(executable, _body(), f"open({str(marker)!r}, 'w').close()")
+    command = ["antigravity", "collect", "--agy", str(executable), "--force"]
+    assert main(command) == 0
+    if content == "outro-harness":
+        content = json.dumps(json.loads(path.read_bytes()) | {"harness": "codex_cli"}).encode()
+    path.write_bytes(content)
+    marker.unlink()
+    capsys.readouterr()
+
+    assert main(command) == 1
+    assert capsys.readouterr() == ("", CORRUPT)
+    assert not marker.exists()
+    assert path.read_bytes() == content
+
+
+def test_snapshot_corrupted_during_the_query_is_preserved(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    executable = tmp_path / "agy"
+    fake_agy(executable, _body(), "open('snapshot.json', 'w').write('{quebrado')")
+
+    assert main(["antigravity", "collect", "--agy", str(executable), "--force"]) == 1
+    assert capsys.readouterr() == ("", CORRUPT)
+    path = tmp_path / "state/metreo/antigravity/snapshot.json"
+    assert path.read_bytes() == b"{quebrado"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignora a permissão de leitura")
+def test_snapshot_without_read_permission_is_a_state_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    executable = tmp_path / "agy"
+    fake_agy(executable, _body())
+    command = ["antigravity", "collect", "--agy", str(executable), "--force"]
+    assert main(command) == 0
+    path = tmp_path / "state/metreo/antigravity/snapshot.json"
+    capsys.readouterr()
+    path.chmod(0o000)
+    try:
+        assert main(command) == 1
+    finally:
+        path.chmod(0o600)
+    expected = "antigravity: não foi possível acessar o estado do METREO\n"
+    assert capsys.readouterr() == ("", expected)
 
 
 def test_parser_errors_are_sanitized(tmp_path, monkeypatch, capsys):

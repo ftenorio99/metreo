@@ -23,6 +23,7 @@ from metreo.collectors.codex_app_server import (
 from metreo.core.merge import CollectionResult, merge_snapshot
 from metreo.core.snapshot import CollectorStatus, FailureReason, Harness
 from metreo.storage import files
+from metreo.storage.records import CorruptState
 from metreo.storage.snapshots import load_snapshot_strict as load_snapshot
 from metreo.storage.snapshots import save_snapshot
 
@@ -37,6 +38,10 @@ _INVALID_PATH = {
 }
 _STATE_ERROR = "codex: não foi possível acessar o estado do METREO"
 _INTERNAL_ERROR = "codex: erro interno do METREO"
+_CORRUPT_STATE = (
+    "codex: codex_cli/snapshot.json está corrompido ou é de outra versão e foi preservado; "
+    'veja "Recuperação de estado local" no README'
+)
 
 
 def _utcnow() -> datetime:
@@ -152,6 +157,9 @@ def _locked(
     try:
         with files.locked(lock, time.monotonic() + LOCK_SECONDS):
             previous = load_snapshot(path, Harness.CODEX_CLI)
+    except CorruptState:
+        _say(_CORRUPT_STATE)
+        return 1
     except OSError:
         _say(_STATE_ERROR)
         return 1
@@ -188,6 +196,9 @@ def _locked(
             merged = merge_snapshot(stored, result, now())
             if merged is not stored:
                 save_snapshot(path, merged)
+    except CorruptState:
+        _say(_CORRUPT_STATE)
+        return 1
     except OSError:
         _say(_STATE_ERROR)
         return 1

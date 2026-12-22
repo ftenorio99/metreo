@@ -262,6 +262,7 @@ def test_round_trip_restores_content_and_command(sandbox) -> None:
     sandbox.install()
     sandbox.capture.write_text("{}")
     sandbox.uninstall()
+    assert sandbox.output == UNINSTALLED
     assert sandbox.settings() == original
     assert not sandbox.registry.exists()
     assert not sandbox.capture.exists()
@@ -290,13 +291,43 @@ def test_uninstall_without_previous_removes_the_whole_key(sandbox) -> None:
     assert sandbox.settings_path.read_text() == "{}\n"
 
 
+NOTHING_TO_UNINSTALL = (
+    "Não havia captura da statusline do Claude Code para desinstalar neste perfil.\n"
+)
+UNINSTALLED = "Captura da statusline do Claude Code desinstalada.\n"
+
+
 @pytest.mark.parametrize("content", [None, {}, status_line("echo meu"), {"statusLine": 3}])
 def test_uninstall_leaves_unrelated_settings_alone(sandbox, content) -> None:
     if content is not None:
         sandbox.write_settings(content)
     before = snapshot(sandbox)
     assert sandbox.uninstall() == ""
+    assert sandbox.output == NOTHING_TO_UNINSTALL
     assert snapshot(sandbox) == before
+
+
+def test_uninstall_without_config_dir_or_registry_says_nothing_was_there(sandbox) -> None:
+    shutil.rmtree(sandbox.config)
+    assert sandbox.uninstall() == ""
+    assert sandbox.output == NOTHING_TO_UNINSTALL
+
+
+def test_uninstall_with_another_profile_registry_says_nothing_was_there(sandbox) -> None:
+    sandbox.install()
+    registry = sandbox.registry.read_bytes()
+    sandbox.switch_profile("outro-perfil")
+    assert sandbox.uninstall() == ""
+    assert sandbox.output == NOTHING_TO_UNINSTALL
+    assert sandbox.registry.read_bytes() == registry
+
+
+def test_uninstall_with_unreadable_registry_and_no_command(sandbox) -> None:
+    sandbox.registry.parent.mkdir(parents=True)
+    sandbox.registry.write_text("{")
+    errors = sandbox.uninstall()
+    assert "ilegível" in errors
+    assert sandbox.output == NOTHING_TO_UNINSTALL + errors
 
 
 @pytest.mark.parametrize("content", ["{", "[]"])
@@ -326,7 +357,9 @@ def test_second_uninstall_cleans_leftovers_and_warns(sandbox) -> None:
     sandbox.install()
     sandbox.capture.write_text("{}")
     sandbox.write_settings(status_line("echo trocado-por-fora"))
-    assert "encadeado" in sandbox.uninstall()
+    errors = sandbox.uninstall()
+    assert "encadeado" in errors
+    assert sandbox.output == UNINSTALLED + errors
     assert not sandbox.registry.exists()
     assert not sandbox.capture.exists()
     assert sandbox.command() == "echo trocado-por-fora"
@@ -656,7 +689,80 @@ def test_busy_lock_refuses_without_writing(sandbox, monkeypatch, action, lock) -
         sandbox.install()
     path = sandbox.config if lock == "config" else sandbox.state / "claude_code" / lock
     with holding(path):
-        assert_refused(sandbox, action)
+        errors = assert_refused(sandbox, action)
+    assert errors == "metreo: outra operação do METREO está em andamento\n"
+
+
+# Erros de sistema
+
+
+NO_PERMISSION = (
+    "metreo: sem permissão para acessar a configuração do Claude Code ou o estado do METREO; "
+    "confira as permissões e tente de novo\n"
+)
+MISSING_FILE = (
+    "metreo: um arquivo ou diretório necessário não existe; "
+    "confira se o settings.json é um link simbólico quebrado\n"
+)
+IS_DIRECTORY = (
+    "metreo: há um diretório no lugar do settings.json ou de um arquivo de estado do METREO; "
+    "corrija-o e tente de novo\n"
+)
+FILESYSTEM = (
+    "metreo: erro do sistema de arquivos; confira o espaço em disco e o acesso à configuração "
+    "do Claude Code e ao estado do METREO\n"
+)
+INTERNAL = "metreo: erro interno do METREO\n"
+
+
+@pytest.mark.parametrize("action", ["install", "uninstall"])
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (PermissionError(13, SECRET, SECRET), NO_PERMISSION),
+        (FileNotFoundError(2, SECRET, SECRET), MISSING_FILE),
+        (IsADirectoryError(21, SECRET, SECRET), IS_DIRECTORY),
+        (OSError(28, SECRET, SECRET), FILESYSTEM),
+        (RuntimeError(SECRET), INTERNAL),
+    ],
+    ids=["permissao", "ausente", "diretorio", "os", "interno"],
+)
+def test_each_system_error_has_a_fixed_message(
+    sandbox, monkeypatch, action, error, message
+) -> None:
+    def fail():
+        raise error
+
+    monkeypatch.setattr(claude, f"_{action}", fail)
+    assert sandbox.run(action) == (1, message)
+    assert sandbox.output == message
+
+
+@pytest.mark.parametrize(
+    ("target", "message"),
+    [
+        ("inexistente/settings.json", MISSING_FILE),
+        ("diretorio", IS_DIRECTORY),
+        ("settings.json", FILESYSTEM),
+    ],
+    ids=["link-quebrado", "link-para-diretorio", "link-em-ciclo"],
+)
+def test_install_with_unusable_settings_link(sandbox, target, message) -> None:
+    (sandbox.root / "diretorio").mkdir()
+    base = sandbox.config if target == "settings.json" else sandbox.root
+    sandbox.settings_path.symlink_to(base / target)
+    assert sandbox.run("install") == (1, message)
+    assert sandbox.output == message
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignora a permissão de escrita")
+def test_install_without_write_permission_in_the_config_dir(sandbox) -> None:
+    sandbox.config.chmod(0o500)
+    try:
+        assert sandbox.run("install") == (1, NO_PERMISSION)
+    finally:
+        sandbox.config.chmod(0o700)
+    assert sandbox.output == NO_PERMISSION
 
 
 def test_installs_with_different_state_dirs_exclude_each_other(sandbox, monkeypatch) -> None:

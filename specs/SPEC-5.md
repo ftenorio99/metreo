@@ -107,6 +107,25 @@ Quando sai com 0, apaga o registro e o `capture.json` se o registro aponta para 
 
 Se o `--config-dir` do comando removido não é o perfil atual (arquivo copiado ou compartilhado por link), o comando é removido, o registro e a captura do outro perfil ficam, e um aviso em stderr diz que ele pode ter perdido a captura e que `uninstall` nele limpa as sobras. O aviso não reproduz caminhos do comando.
 
+A frase final em stdout depende de ter havido mudança:
+
+- comando removido ou registro deste perfil apagado: `Captura da statusline do Claude Code desinstalada.`
+- nem o `settings.json` alterado nem o registro apagado (inclusive diretório de configuração ausente, statusline alheia, registro de outro perfil ou registro ilegível): `Não havia captura da statusline do Claude Code para desinstalar neste perfil.`
+
+As duas saem com 0.
+
+### Erros de sistema
+
+Em `install` e `uninstall`, um erro de sistema sai com 1, sem nada em stdout e com uma única linha em stderr, sem nome de exceção, texto do sistema, caminho nem conteúdo do `settings.json`:
+
+| Caso | stderr |
+|---|---|
+| sem permissão | `metreo: sem permissão para acessar a configuração do Claude Code ou o estado do METREO; confira as permissões e tente de novo` |
+| arquivo ou diretório inexistente (ex.: `settings.json` como link para um diretório inexistente) | `metreo: um arquivo ou diretório necessário não existe; confira se o settings.json é um link simbólico quebrado` |
+| diretório no lugar de um arquivo | `metreo: há um diretório no lugar do settings.json ou de um arquivo de estado do METREO; corrija-o e tente de novo` |
+| outro erro de sistema (ex.: link em ciclo, disco cheio) | `metreo: erro do sistema de arquivos; confira o espaço em disco e o acesso à configuração do Claude Code e ao estado do METREO` |
+| erro que não é do sistema | `metreo: erro interno do METREO` |
+
 ### Travas
 `install` e `uninstall` obtêm todas as travas **antes de qualquer escrita**, com um prazo total de 5 s; sem todas, recusam sem alterar nada. A ordem é:
 1. o próprio diretório de configuração (`flock` no diretório, sem criar arquivo), para execuções com `XDG_STATE_HOME` diferentes se excluírem;
@@ -300,3 +319,4 @@ nenhum
 - 2026-12-07: ajuste após a segunda revisão independente. O `tee` passa a entregar a entrada ao comando anterior, com limite de 1 s para o METREO; captura vinculada ao perfil; comparação de caminhos, execução atrasada, aviso na desinstalação, `fsync`, temporários e riscos; novo CA9 (timeouts) e CA9 a CA16 renumerados para CA10 a CA17.
 - 2026-12-07: ajuste após a terceira revisão independente (encadeamento e perfil). Comando anterior conferido por `sh -n`; ordem das verificações de perfil e remoção só do próprio registro; ordem e prazo das travas; stdin vazio; avisos, exceções à garantia e riscos. O desenho com `tee` não muda.
 - 2026-12-07: homologação parcial do CA17 depois do merge (#21), numa sessão real do Claude Code 2.1.339 com o comando instalado em `~/.claude`. **Aprovado:** comando reconhecido pelo `parse_command`, com o anterior preservado; saída, stderr e código do anterior idênticos com e sem o METREO, com entrada sintética; nenhum processo da statusline com mais de 2 s em 3,5 min de amostragem, inclusive durante atualizações seguidas; `capture.json` com `five_hour` e `seven_day` depois de uma resposta; duas execuções da sessão parada (`refreshInterval: 60`) sem avançar o horário; a resposta seguinte o avançou. **Pendente:** confirmação visual da statusline real pelo usuário; observação direta de um cancelamento (só a ausência de processos presos foi vista). **Achado:** o resumo de ausência (`away_summary`) que o Claude Code gera sozinho aumenta `total_api_duration_ms` e avança o horário sem resposta ao usuário; não se sabe se essa chamada atualiza `rate_limits`. Registrado na #13.
+- 2026-12-21: mudança (alterar, #41) — as frases finais do `uninstall` e as mensagens dos erros de sistema. CAs: incluídos nenhum; removidos nenhum; alterados nenhum.

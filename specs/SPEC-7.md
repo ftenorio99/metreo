@@ -32,7 +32,7 @@ O item 21 do fatiamento de M1 (`docs/prd.md`) adiciona o coletor de franquias do
 - A trava `collect.lock` é não bloqueante e impede chamadas simultâneas. Ocupada, a execução sai com 0 sem consultar nem gravar.
 - Sob `snapshot.lock` com espera máxima de 5 s, carrega o snapshot e solta a trava antes de iniciar o subprocesso. Depois de `ok`, `waiting` ou `absent`, sem `--force`, pula nova consulta se a tentativa anterior tiver menos de 30 s. Depois de `failed`, usa 120 s. A diferença zero pula; exatamente 30/120 s coleta; horário anterior no futuro não pula. `--force` ignora apenas o intervalo, nunca a trava de coleta. Não há configuração para desabilitar harnesses nesta issue; `disabled` fica fora do escopo, como nas SPEC-6 e SPEC-8. O pulo depois de `ok` ou `waiting` sai com 0 e sem saída; depois de `failed` ou `absent`, sai com 1 e uma linha fixa em stderr (tabela de situações). Um `--agy` válido na chamada não fura o intervalo.
 - Na gravação, remove temporários antigos, relê sob `snapshot.lock`, aplica `merge_snapshot` e grava atomicamente. `attempted_at` é o início da consulta; `generation` é a lida antes dela (ou 0 sem snapshot). Não mantém trava durante o subprocesso.
-- Erro de sistema operacional ao criar, ler ou gravar estado sai com 1 e mensagem fixa. Snapshot inválido, de versão desconhecida ou de outro harness é tratado como ausente, conforme o carregador da SPEC-4.
+- Erro de sistema operacional ao criar, ler ou gravar estado sai com 1 e mensagem fixa. Snapshot corrompido, de versão desconhecida ou de outro harness é preservado byte a byte: a execução sai com 1 e avisa como na tabela de situações, sem consultar (se a corrupção surgir durante a consulta, sem gravar).
 
 ### Formato de entrada e schema drift
 
@@ -56,7 +56,7 @@ A entrada é um objeto JSON UTF-8. O schema declara: `status` como texto; `comma
 
 | Situação | Resultado e saída |
 |---|---|
-| `agy` não encontrado no `PATH` | `absent`, grava snapshot e sai 1: `antigravity: agy não encontrado` |
+| `agy` não encontrado no `PATH` | `absent`, grava snapshot e sai 1: `antigravity: agy não encontrado no PATH; indique-o com --agy` |
 | Caminho explícito inválido | erro de uso, sai 2; sem consulta ou gravação |
 | Processo termina com código diferente de zero, status não `SUCCESS`, ou não inicia | `failed/process_error`, mensagem fixa `antigravity: falha na coleta (process_error)`; sai 1 |
 | Limite de 30 s excedido | `failed/timeout`, mensagem fixa; sai 1 |
@@ -65,6 +65,7 @@ A entrada é um objeto JSON UTF-8. O schema declara: `status` como texto; `comma
 | Nenhum bucket na resposta válida | `waiting`; sai 0 |
 | Resposta válida com métricas | `ok`; sai 0 |
 | Falha ao acessar o diretório de estado ou as travas | sai 1 com mensagem fixa, sem traceback |
+| `snapshot.json` corrompido, de versão desconhecida ou de outro harness | preservado, sai 1: `antigravity: antigravity/snapshot.json está corrompido ou é de outra versão e foi preservado; veja "Recuperação de estado local" no README` |
 | Trava de coleta ocupada | sai 0 sem consultar nem mudar o snapshot |
 | Coleta pulada pelo intervalo depois de `ok` ou `waiting` | sai 0, sem saída, sem consultar nem mudar o snapshot |
 | Coleta pulada pelo intervalo depois de `failed` | sai 1 sem consultar nem mudar o snapshot: `antigravity: coleta pulada: a última tentativa falhou (<motivo>); use --force para tentar de novo` (`<motivo>` é o `failure_reason` do snapshot) |
@@ -154,3 +155,4 @@ nenhum
 ## Histórico
 
 - 2026-12-09: criação.
+- 2026-12-21: mudança (alterar, #41) — snapshot corrompido é preservado e avisado; a mensagem de `agy` ausente orienta `--agy`. CAs: incluídos nenhum; removidos nenhum; alterados nenhum.

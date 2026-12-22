@@ -19,6 +19,7 @@ from metreo.collectors.antigravity import (
 from metreo.core.merge import CollectionResult, merge_snapshot
 from metreo.core.snapshot import Availability, CollectorStatus, FailureReason, Harness
 from metreo.storage import files
+from metreo.storage.records import CorruptState
 from metreo.storage.snapshots import load_snapshot_strict as load_snapshot
 from metreo.storage.snapshots import save_snapshot
 
@@ -52,6 +53,10 @@ _PROXY_KEYS = tuple(
 )
 _STATE_ERROR = "antigravity: não foi possível acessar o estado do METREO"
 _INTERNAL_ERROR = "antigravity: erro interno do METREO"
+_CORRUPT_STATE = (
+    "antigravity: antigravity/snapshot.json está corrompido ou é de outra versão e foi "
+    'preservado; veja "Recuperação de estado local" no README'
+)
 _INVALID_PATH = "antigravity: o caminho de --agy não é um executável"
 
 
@@ -191,6 +196,9 @@ def _locked(
     try:
         with files.locked(lock, time.monotonic() + LOCK_SECONDS):
             previous = load_snapshot(path, Harness.ANTIGRAVITY)
+    except CorruptState:
+        _say(_CORRUPT_STATE)
+        return 1
     except OSError, files.LockTimeout:
         _say(_STATE_ERROR)
         return 1
@@ -236,6 +244,9 @@ def _locked(
                 )
             if merged is not stored:
                 save_snapshot(path, merged)
+    except CorruptState:
+        _say(_CORRUPT_STATE)
+        return 1
     except OSError, files.LockTimeout:
         _say(_STATE_ERROR)
         return 1
@@ -260,7 +271,7 @@ def _consult(
             attempted_at=attempted_at,
             generation=generation,
         )
-        return result, "antigravity: agy não encontrado"
+        return result, "antigravity: agy não encontrado no PATH; indique-o com --agy"
     executable = os.path.abspath(executable)
 
     env = child_env(os.environ)
