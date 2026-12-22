@@ -18,6 +18,7 @@ from metreo.core.provider_health import Provider, QueryResult, failed_health
 from metreo.core.snapshot import FailureReason
 from metreo.storage import files, provider_health
 from metreo.storage.records import CorruptState
+from metreo.storage.snapshots import ReadError
 
 INTERVAL = timedelta(seconds=120)
 _SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -111,11 +112,14 @@ def _provider(source: Source, force: bool, now: Callable[[], datetime]) -> bool:
         _say(
             provider,
             f"provider_health/{provider.value}/health.json está corrompido ou é de outra "
-            'versão e foi preservado; veja "Recuperação de estado local" no README',
+            f"versão e foi preservado ({ReadError.CORRUPT_STATE.value}); "
+            'veja "Recuperação de estado local" no README',
         )
         return True
     except OSError:
-        _say(provider, "não foi possível acessar o estado do METREO")
+        _say(
+            provider, f"não foi possível acessar o estado do METREO ({ReadError.UNREADABLE.value})"
+        )
         return True
 
 

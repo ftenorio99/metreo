@@ -142,7 +142,6 @@ def test_ca14_google_has_no_source_file_or_request(server, capsys):
 
 
 def test_ca15_quota_state_is_untouched(server, capsys):
-    version = serialization.SCHEMA_VERSION
     quota = {}
     for harness in Harness:
         directory = state() / harness.value
@@ -155,7 +154,7 @@ def test_ca15_quota_state_is_untouched(server, capsys):
     for target, mtime in quota.items():
         assert list(target.parent.iterdir()) == [target]
         assert (target.read_bytes(), target.stat().st_mtime_ns) == (b"franquia-intocada", mtime)
-    assert serialization.SCHEMA_VERSION == version
+    assert serialization.SCHEMA_VERSION == 1
 
 
 def test_ca19_providers_are_saved_while_another_hangs(server, capsys):
@@ -287,7 +286,7 @@ def test_ca24_corrupt_file_is_preserved_without_a_request(server, capsys, conten
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
     code, err = run(capsys, "--force")
-    assert code == 1 and "health: opencode:" in err and "corrompido" in err
+    assert code == 1 and "health: opencode:" in err and "(corrupt_state)" in err
     assert path.read_bytes() == content
     assert "/opencode/0" not in server.paths()
     assert stored(Provider.OPENAI).result is QueryResult.OK
@@ -324,3 +323,12 @@ def test_ca25_status_and_tui_do_not_query_health(server, capsys):
         ]
         assert not {"health", "provider_status"} & set(names), module.name
         assert '"health"' not in module.read_text(encoding="utf-8"), module.name
+
+
+def test_ca23_inaccessible_state_names_the_provider_and_the_reason(server, capsys):
+    blocked = state() / "provider_health" / "opencode"
+    blocked.parent.mkdir(parents=True)
+    blocked.write_text("")
+    code, err = run(capsys, "--provider", "opencode")
+    assert code == 1 and "health: opencode:" in err and "(unreadable)" in err
+    assert server.requests == []
