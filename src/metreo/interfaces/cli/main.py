@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Sequence
 
 from metreo import __version__
-from metreo.interfaces.cli import antigravity, claude, codex, opencode_go
+from metreo.interfaces.cli import antigravity, claude, codex, opencode_go, status
 from metreo.interfaces.cli.parser import ArgumentParser
 
 _EXAMPLES = """\
@@ -13,6 +13,7 @@ Exemplos:
   metreo codex collect        coleta a franquia do Codex CLI
   metreo antigravity collect  coleta a franquia do Antigravity
   metreo opencode-go collect  coleta a franquia do OpenCode Go
+  metreo status               mostra a franquia já gravada, sem coletar
 """
 
 
@@ -69,6 +70,16 @@ def build_parser() -> argparse.ArgumentParser:
     key_actions.add_parser("set", help="lê a chave sem eco (ou do stdin) e a grava no cofre")
     key_actions.add_parser("clear", help="remove do cofre a chave do METREO")
     key_actions.add_parser("status", help="informa de onde a chave viria, sem mostrá-la")
+    status_parser = commands.add_parser("status", help="mostra a franquia já gravada, sem coletar")
+    formats = status_parser.add_mutually_exclusive_group()
+    for name, help_text in (
+        ("json", "saída estruturada em um documento JSON"),
+        ("statusline", "uma linha para a statusline, com o tempo até renovar"),
+        ("tmux", "uma linha curta para o tmux"),
+    ):
+        formats.add_argument(
+            f"--{name}", dest="format", action="store_const", const=name, help=help_text
+        )
     return parser
 
 
@@ -80,6 +91,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         code = exc.code
         return code if isinstance(code, int) else 1
+
+    if args.command == "status":
+        return status.status(args.format)
 
     if args.command == "claude":
         if args.action == "install":
