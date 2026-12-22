@@ -104,7 +104,8 @@ def process_gone(pid: int, timeout: float = 3.0) -> bool:
     while True:
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
-        except FileNotFoundError:
+        except FileNotFoundError, ProcessLookupError:
+            # O processo pode sumir antes da abertura (ENOENT) ou entre ela e a leitura (ESRCH).
             return True
         if stat.rsplit(")", 1)[1].split()[0] == "Z":
             return True
