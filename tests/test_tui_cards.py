@@ -123,12 +123,13 @@ def test_matches_status_for_the_same_snapshot(state, kwargs) -> None:
 def test_card_without_snapshot(harness, command) -> None:
     """CA7: nunca coletado, com o comando da primeira leitura."""
     text = card(harness=harness)
-    assert text.highlight == "nunca foi coletado ou não está instalado"
-    assert text.body == f"rode `{command}`"
+    assert text.highlight == "--"
+    assert text.body == f"nunca foi coletado ou não está instalado\nrode `{command}`"
 
 
 @pytest.mark.parametrize("error", list(ReadError))
 def test_card_with_read_error_matches_status(error) -> None:
     """CA7: o mesmo erro de leitura do `status`."""
     text = card(error=error)
-    assert f"Codex CLI: {text.highlight}" in status.render_summary(reads(codex_cli=error), NOW)
+    assert text.highlight == "--"
+    assert f"Codex CLI: {text.body}" in status.render_summary(reads(codex_cli=error), NOW)

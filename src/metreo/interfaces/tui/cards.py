@@ -128,12 +128,14 @@ def card_text(
 ) -> CardText:
     """Destaque do gargalo e, abaixo, o estado e todas as janelas."""
     body = [COLLECTING] if collecting else []
-    if read.error is not None:
-        return CardText(READ_ERROR_TEXTS[read.error], "\n".join(body))
     snapshot = read.snapshot
     if snapshot is None:
-        body.insert(0, f"rode `{FIRST_READ_COMMANDS[harness]}`")
-        return CardText(NEVER_COLLECTED, "\n".join(body))
+        # Sem snapshot não há candidata a gargalo: o destaque é `--`.
+        if read.error is not None:
+            message = [READ_ERROR_TEXTS[read.error]]
+        else:
+            message = [NEVER_COLLECTED, f"rode `{FIRST_READ_COMMANDS[harness]}`"]
+        return CardText("--", "\n".join(message + body))
     if snapshot.status is not CollectorStatus.OK:
         body.append(STATE_TEXTS[snapshot.status])
     windows = _windows(snapshot, now, width, bar_cells)
