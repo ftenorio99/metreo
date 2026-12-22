@@ -273,6 +273,7 @@ src/metreo/
 │   ├── secret_store.py      # Reexport do adaptador do Secret Service
 │   └── snapshots.py         # Leitura e gravação de snapshots
 ├── intelligence/            # Camada de inteligência operacional
+│   └── sustainable_index.py # Índice de Consumo Sustentável (ICS)
 └── interfaces/              # Agregador neutro de superfícies (headless)
     ├── cli/                 # Interface de linha de comando (`metreo`)
     │   ├── main.py          # Entrada e subcomandos
