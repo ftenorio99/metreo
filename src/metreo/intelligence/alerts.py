@@ -286,6 +286,7 @@ def _apply_reading(
         pace_cycle=pace_cycle,
         current=True,
         pace_current=pace_current,
+        reset_missing=received is None and stored is not None and stored <= metric.observed_at,
     )
     return new, kinds
 

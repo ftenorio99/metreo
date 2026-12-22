@@ -62,6 +62,9 @@ class SeriesRecord:
     pace_cycle: int | None = None
     current: bool = False
     pace_current: bool = False
+    # A fonte deixou de informar o horário: o guardado venceu e uma leitura posterior veio
+    # sem outro. A série continua visível.
+    reset_missing: bool = False
 
     @property
     def key(self) -> tuple:
@@ -193,7 +196,8 @@ def build_view(
     for record in records:
         match record:
             case SeriesRecord() if record.harness not in disabled:
-                if record.resets_at is not None and record.resets_at <= now:
+                expired = record.resets_at is not None and record.resets_at <= now
+                if expired and not record.reset_missing:
                     continue
                 common = {
                     "harness": record.harness,
@@ -317,6 +321,7 @@ _DECODERS: dict[str, tuple[type, dict[str, Callable]]] = {
             "pace_cycle": _optional(_count),
             "current": _flag,
             "pace_current": _flag,
+            "reset_missing": _flag,
         },
     ),
     "account": (

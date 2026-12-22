@@ -351,6 +351,29 @@ def test_files_are_private_and_hold_no_original_identity(state, monkeypatch):
     assert ACCOUNT not in repr(error.value) + str(error.value.__context__ or "")
 
 
+def _read_worker(queue, at):
+    queue.put(read(at))
+
+
+def test_missing_reset_is_seen_by_a_read_in_another_process(state):
+    """Issue #17, CA24."""
+    write_snapshot(state)
+    refresh()
+    later = NOW + timedelta(hours=5)
+    assert read(later).active == ()
+    metric = quota_metric(at=later)
+    metric = replace(metric, identity=replace(metric.identity, resets_at=None))
+    write_snapshot(state, at=later, metrics=(metric,))
+    view = refresh(later)
+    assert [(a.kind, a.current) for a in view.active] == [(AlertKind.QUOTA_CRITICAL, True)]
+    context = multiprocessing.get_context("fork")
+    queue = context.Queue()
+    child = context.Process(target=_read_worker, args=(queue, later))
+    child.start()
+    assert queue.get(timeout=20) == view
+    child.join(10)
+
+
 def test_invalid_threshold_fails_before_touching_the_disk(state):
     with pytest.raises(ValueError):
         refresh(deficit_threshold=1)
