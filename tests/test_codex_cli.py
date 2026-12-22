@@ -46,7 +46,7 @@ def keep_signals():
 
 
 class CodexEnv:
-    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, capsys, vault: Path) -> None:
         self.root = root
         self.monkeypatch = monkeypatch
         self.capsys = capsys
@@ -59,6 +59,9 @@ class CodexEnv:
         # Sem nenhum `codex`, nem um instalado no sistema: nenhum teste executa o real.
         self.empty_path = str(root / "path-vazio")
         Path(self.empty_path).mkdir()
+        # A avaliação dos alertas consulta o cofre falso também com estes `PATH` (#17).
+        for directory in (self.bin, Path(self.empty_path)):
+            (directory / "secret-tool").symlink_to(vault / "secret-tool")
         monkeypatch.setenv("HOME", str(self.home))
         monkeypatch.setenv("XDG_STATE_HOME", str(self.xdg))
         monkeypatch.setenv("PATH", self.path_env)
@@ -106,8 +109,8 @@ class CodexEnv:
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch, capsys):
-    sandbox = CodexEnv(tmp_path, monkeypatch, capsys)
+def env(tmp_path, monkeypatch, capsys, fake_vault):
+    sandbox = CodexEnv(tmp_path, monkeypatch, capsys, fake_vault)
     yield sandbox
     sandbox.cleanup()
 
@@ -396,7 +399,10 @@ def test_ca16_internal_error_during_conversion(env):
 def test_ca16_state_directory_unusable(env):
     env.xdg.write_text("não é diretório")
     env.fake(standard())
-    assert env.run("--force") == (1, "", "codex: não foi possível acessar o estado do METREO\n")
+    code, out, err = env.run("--force")
+    assert (code, out) == (1, "")
+    # Com o estado inacessível, a avaliação dos alertas também avisa (#17, CA2).
+    assert err.startswith("codex: não foi possível acessar o estado do METREO\nalertas: ")
 
 
 def test_ca16_unknown_option():
