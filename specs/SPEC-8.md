@@ -71,7 +71,7 @@ Nenhum comando recebe a chave por argumento ou opção. O diretório de estado �
 ### Coleta
 Passos de `collect`, nesta ordem, como na SPEC-6:
 1. **Diretório e single-flight:** cria `opencode_go/` com `ensure_private_dir` e tenta a trava `opencode_go/collect.lock` sem esperar. Ocupada: sai sem consultar nem gravar. Erro do sistema ao criar o diretório: sai com 1 (estado inacessível).
-2. **Intervalo mínimo:** lê o snapshot sob `opencode_go/snapshot.lock` (prazo de 5 s) e solta a trava antes do passo 3. Sem `--force`, a consulta é pulada quando `0 ≤ agora − last_attempt_at < intervalo`, com intervalo de 120 s depois de `failed` e de 30 s depois de qualquer outro estado. Diferença exatamente 0 pula, exatamente no intervalo coleta, `last_attempt_at` no futuro coleta, e sem snapshot coleta. `--force` ignora o intervalo, mas não a trava do passo 1. Trava ocupada além do prazo: sai com 1.
+2. **Intervalo mínimo:** lê o snapshot sob `opencode_go/snapshot.lock` (prazo de 5 s) e solta a trava antes do passo 3. Sem `--force`, a consulta é pulada quando `0 ≤ agora − last_attempt_at < intervalo`, com intervalo de 120 s depois de `failed` e de 30 s depois de qualquer outro estado. Diferença exatamente 0 pula, exatamente no intervalo coleta, `last_attempt_at` no futuro coleta, e sem snapshot coleta. `--force` ignora o intervalo, mas não a trava do passo 1. Trava ocupada além do prazo: sai com 1. O pulo depois de `ok` ou `waiting` sai com 0 e sem saída; depois de `failed`, sai com 1 e uma linha fixa em stderr (tabela de saída). Uma chave configurada depois da falha (cofre ou variável) não fura o intervalo.
 3. **Chave:** `resolve_key` (seção anterior). Um problema vira `failed`/`auth_error`, sem chamar a API.
 4. **Consulta** (seção "Consulta HTTP"), pela primeira rota de `ROUTES`.
 5. **Resultado:** converte a resposta num `CollectionResult` (seções "Formato esperado" e "Mapeamento").
@@ -149,7 +149,8 @@ Nada em stdout. Em stderr, no máximo uma linha de texto fixo:
 |---|---|---|
 | `ok` | 0 | nada |
 | `waiting` | 0 | `opencode-go: a resposta não trouxe nenhuma janela de limite` |
-| consulta pulada pelo intervalo mínimo | 0 | nada |
+| consulta pulada pelo intervalo mínimo depois de `ok` ou `waiting` | 0 | nada |
+| consulta pulada pelo intervalo mínimo depois de `failed` | 1 | `opencode-go: coleta pulada: a última tentativa falhou (<motivo>); use --force para tentar de novo` (`<motivo>` é o `failure_reason` do snapshot) |
 | outra coleta em andamento | 0 | `opencode-go: outra coleta já está em andamento` |
 | `auth_error`, problema `missing` | 1 | `opencode-go: falha na coleta (auth_error): nenhuma chave configurada; use 'metreo opencode-go key set' ou METREO_OPENCODE_GO_API_KEY` |
 | `auth_error`, problema `invalid` | 1 | `opencode-go: falha na coleta (auth_error): a chave configurada é inválida` |

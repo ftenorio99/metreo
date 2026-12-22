@@ -500,6 +500,11 @@ def collected(env: GoEnv, server: FakeServer, moment: datetime, *, force: bool =
     return (len(server.requests), len(env.tool.calls())) != before
 
 
+def skipped_after_failure(reason: str) -> tuple[int, str, str]:
+    message = f"opencode-go: coleta pulada: a última tentativa falhou ({reason})"
+    return 1, "", f"{message}; use --force para tentar de novo\n"
+
+
 @pytest.mark.parametrize(
     ("body", "status", "skip_until", "interval"),
     [(SAMPLE, 200, 29, 30), ({"usage": {}}, 200, 29, 30), (SAMPLE, 500, 119, 120)],
@@ -512,10 +517,34 @@ def test_ca15_minimum_interval(env, body, status, skip_until, interval):
     with FakeServer(json_responder(body, status)) as server:
         assert collected(env, server, T0, force=True)
         content = env.snapshot_path.read_bytes()
-        assert not collected(env, server, T0)
-        assert not collected(env, server, T0 + timedelta(seconds=skip_until))
+        reason = env.snapshot()["failure_reason"]
+        expected = (0, "", "") if reason is None else skipped_after_failure(reason)
+        calls = (len(server.requests), len(env.tool.calls()))
+        for seconds in (0, skip_until):
+            moment = T0 + timedelta(seconds=seconds)
+            assert env.collect(server.route, force=False, now=moment) == expected
+        assert (len(server.requests), len(env.tool.calls())) == calls
         assert env.snapshot_path.read_bytes() == content
         assert collected(env, server, T0 + timedelta(seconds=interval))
+
+
+@pytest.mark.parametrize("source", ["vault", "variable"])
+def test_ca15_new_key_does_not_skip_the_backoff_but_force_does(env, source):
+    env.tool.setup(code=1)
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route)[0] == 1
+        content = env.snapshot_path.read_bytes()
+        if source == "vault":
+            env.stored_key()
+        else:
+            env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", SENTINEL)
+        calls = len(env.tool.calls())
+        skipped = env.collect(server.route, force=False)
+        assert skipped == skipped_after_failure("auth_error")
+        assert server.requests == [] and len(env.tool.calls()) == calls
+        assert env.snapshot_path.read_bytes() == content
+        assert env.collect(server.route) == (0, "", "")
+        assert len(server.requests) == 1
 
 
 def test_ca15_future_last_attempt_and_force(env):

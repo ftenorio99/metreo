@@ -544,7 +544,7 @@ def test_success_interval_boundaries_and_force(tmp_path, monkeypatch):
     assert original != (state / "metreo/antigravity/snapshot.json").read_bytes()
 
 
-def test_failed_interval_boundaries_and_future_attempt_collects(tmp_path, monkeypatch):
+def test_failed_interval_boundaries_and_future_attempt_collects(tmp_path, monkeypatch, capsys):
     from datetime import UTC, datetime, timedelta
 
     from metreo.interfaces.cli import antigravity as command
@@ -563,10 +563,23 @@ def test_failed_interval_boundaries_and_future_attempt_collects(tmp_path, monkey
         return time[0]
 
     assert command.collect(str(executable), False, now=clock) == 1
-    for seconds, calls, expected_exit in ((119, 1, 0), (120, 2, 1)):
+    stored = (state / "metreo/antigravity/snapshot.json").read_bytes()
+    reason = json.loads(stored)["failure_reason"]
+    skipped = (
+        f"antigravity: coleta pulada: a última tentativa falhou ({reason}); "
+        "use --force para tentar de novo\n"
+    )
+    capsys.readouterr()
+    for seconds in (0, 119):
         time[0] = base + timedelta(seconds=seconds)
-        assert command.collect(str(executable), False, now=clock) == expected_exit
-        assert len(count.read_text()) == calls
+        # O caminho de `--agy` válido não fura o intervalo.
+        assert command.collect(str(executable), False, now=clock) == 1
+        assert capsys.readouterr() == ("", skipped)
+        assert len(count.read_text()) == 1
+        assert (state / "metreo/antigravity/snapshot.json").read_bytes() == stored
+    time[0] = base + timedelta(seconds=120)
+    assert command.collect(str(executable), False, now=clock) == 1
+    assert len(count.read_text()) == 2
     # A recorded attempt in the future never activates the cooldown.
     snapshot_path = state / "metreo/antigravity/snapshot.json"
     snapshot = load_snapshot(snapshot_path, Harness.ANTIGRAVITY)
@@ -578,6 +591,37 @@ def test_failed_interval_boundaries_and_future_attempt_collects(tmp_path, monkey
     save_snapshot(snapshot_path, replace(snapshot, last_attempt_at=base + timedelta(seconds=500)))
     assert command.collect(str(executable), False, now=clock) == 1
     assert len(count.read_text()) == 3
+
+
+def test_absent_interval_boundaries_and_force(tmp_path, monkeypatch, capsys):
+    from datetime import UTC, datetime, timedelta
+
+    from metreo.interfaces.cli import antigravity as command
+
+    state, executable, count = tmp_path / "state", tmp_path / "agy", tmp_path / "count"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    fake_agy(executable, _body(), f"open({str(count)!r}, 'a').write('x')")
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    assert command.collect(None, False, now=lambda: base) == 1
+    stored = (state / "metreo/antigravity/snapshot.json").read_bytes()
+    skipped = (
+        "antigravity: coleta pulada: o harness não foi encontrado na última tentativa; "
+        "use --force para tentar de novo\n"
+    )
+    capsys.readouterr()
+    for seconds in (0, 29):
+        moment = base + timedelta(seconds=seconds)
+        assert command.collect(str(executable), False, now=lambda at=moment: at) == 1
+        assert capsys.readouterr() == ("", skipped)
+    assert not count.exists()
+    assert (state / "metreo/antigravity/snapshot.json").read_bytes() == stored
+    assert command.collect(str(executable), True, now=lambda: base) == 0
+    assert len(count.read_text()) == 1
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert command.collect(None, True, now=lambda: base) == 1
+    assert command.collect(str(executable), False, now=lambda: base + timedelta(seconds=30)) == 0
+    assert len(count.read_text()) == 2
 
 
 def test_absent_and_missing_listed_series_keep_previous_value_unavailable(tmp_path, monkeypatch):

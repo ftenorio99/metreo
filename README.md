@@ -70,7 +70,7 @@ metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: f
 metreo codex collect --force                        # ignora o intervalo mínimo
 ```
 
-Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). Num ambiente sem o `node` do `fnm` ou do `nvm` no `PATH` (cron, serviço), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
+Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha, ou de o Codex não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de corrigir o `--codex`. Num ambiente sem o `node` do `fnm` ou do `nvm` no `PATH` (cron, serviço), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
 
 **O que é gravado:** só `$XDG_STATE_HOME/metreo/codex_cli/snapshot.json` (sem a variável, `~/.local/state/metreo/codex_cli/`), com as séries de franquia e um pseudônimo da conta: `acct-` seguido de 16 dígitos do SHA-256 do `accountId`. O `accountId` em si nunca é gravado. Uma falha preserva a última leitura válida, marcada como indisponível. O METREO não gerencia contas.
 
@@ -78,8 +78,8 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 | Código | Situação |
 |---|---|
-| 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo ou outra coleta em andamento |
-| 1 | Codex não encontrado, falha na coleta ou estado do METREO inacessível |
+| 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo depois de sucesso ou outra coleta em andamento |
+| 1 | Codex não encontrado, falha na coleta, consulta pulada depois de um desses dois ou estado do METREO inacessível |
 | 2 | `--codex` não é um executável, o diretório dele contém `:` ou a opção é desconhecida |
 | 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
 
@@ -107,7 +107,7 @@ secret-tool lookup application fabrica-monitor provider opencode-go | metreo ope
 
 **Sessões headless/SSH:** sem cofre disponível, os comandos avisam `cofre de segredos indisponível` em vez de dizer que não há chave. Nesse caso, defina `METREO_OPENCODE_GO_API_KEY` só na sessão, a partir de uma fonte segura. Quando definida e não vazia, ela prevalece sobre o cofre. Se for inválida, a coleta falha em vez de recorrer ao cofre. Evite gravá-la em arquivos de shell (`.bashrc`), onde ficaria em texto plano. A variável `OPENCODE_API_KEY` não é lida.
 
-Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). A consulta usa só `https://opencode.ai/inference/go/v1/usage`, nunca segue redirecionamentos e respeita as variáveis de proxy do ambiente.
+Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de configurar a chave. A consulta usa só `https://opencode.ai/inference/go/v1/usage`, nunca segue redirecionamentos e respeita as variáveis de proxy do ambiente.
 
 **O que é gravado:** só `$XDG_STATE_HOME/metreo/opencode_go/snapshot.json` (sem a variável, `~/.local/state/metreo/opencode_go/`), com as janelas de 5 h, 7 dias e mensal. A resposta não identifica a conta, e nada é derivado da chave. Uma falha preserva a última leitura válida, marcada como indisponível.
 
@@ -115,8 +115,8 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 | Código | Situação |
 |---|---|
-| 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo ou outra coleta em andamento |
-| 1 | chave ausente, inválida, recusada ou cofre indisponível (`auth_error`), outra falha na coleta ou estado do METREO inacessível |
+| 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo depois de sucesso ou outra coleta em andamento |
+| 1 | chave ausente, inválida, recusada ou cofre indisponível (`auth_error`), outra falha na coleta, consulta pulada depois de uma falha ou estado do METREO inacessível |
 | 2 | opção desconhecida |
 | 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
 

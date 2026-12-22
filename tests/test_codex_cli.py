@@ -460,6 +460,27 @@ def collect_at(fake: Fake, moment: datetime, *, force: bool = False) -> bool:
     return len(fake.records("pid")) > before
 
 
+def skip_at(env: CodexEnv, moment: datetime, codex_path: str | None = None) -> tuple[int, str, str]:
+    """Chamada sem `--force` no instante dado; devolve código, stdout e stderr."""
+    env.capsys.readouterr()
+    code = codex.collect(codex_path, False, now=lambda: moment)
+    captured = env.capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def skipped_after_failure(reason: str) -> tuple[int, str, str]:
+    message = f"codex: coleta pulada: a última tentativa falhou ({reason})"
+    return 1, "", f"{message}; use --force para tentar de novo\n"
+
+
+SKIPPED_AFTER_ABSENT = (
+    1,
+    "",
+    "codex: coleta pulada: o harness não foi encontrado na última tentativa; "
+    "use --force para tentar de novo\n",
+)
+
+
 @pytest.mark.parametrize(
     ("body", "skip_until", "interval"),
     [
@@ -473,8 +494,14 @@ def test_ca18_minimum_interval(env, body, skip_until, interval):
     fake = env.fake(body)
     assert collect_at(fake, T0, force=True)
     stored = env.snapshot_path.read_bytes()
-    assert not collect_at(fake, T0)  # diferença 0
-    assert not collect_at(fake, T0 + timedelta(seconds=skip_until))
+    reason = env.snapshot()["failure_reason"]
+    expected = (0, "", "") if reason is None else skipped_after_failure(reason)
+    started = len(fake.records("pid"))
+    assert skip_at(env, T0) == expected  # diferença 0
+    assert skip_at(env, T0 + timedelta(seconds=skip_until)) == expected
+    # `--codex` válido não fura o intervalo.
+    assert skip_at(env, T0, str(fake.path)) == expected
+    assert len(fake.records("pid")) == started
     assert env.snapshot_path.read_bytes() == stored
     assert collect_at(fake, T0 + timedelta(seconds=interval))
 
@@ -484,9 +511,21 @@ def test_ca18_interval_after_absent(env):
     env.monkeypatch.setenv("PATH", env.empty_path)
     codex.collect(None, True, now=lambda: T0)
     assert env.snapshot()["status"] == "absent"
+    stored = env.snapshot_path.read_bytes()
     env.monkeypatch.setenv("PATH", str(fake.path.parent))
-    assert not collect_at(fake, T0 + timedelta(seconds=29))
+    assert skip_at(env, T0) == SKIPPED_AFTER_ABSENT
+    assert skip_at(env, T0 + timedelta(seconds=29), str(fake.path)) == SKIPPED_AFTER_ABSENT
+    assert fake.pids() == []
+    assert env.snapshot_path.read_bytes() == stored
     assert collect_at(fake, T0 + timedelta(seconds=30))
+
+
+def test_ca18_force_after_absent_collects_with_explicit_path(env):
+    fake = env.fake(standard(), on_path=False)
+    env.monkeypatch.setenv("PATH", env.empty_path)
+    codex.collect(None, True, now=lambda: T0)
+    assert codex.collect(str(fake.path), True, now=lambda: T0) == 0
+    assert env.snapshot()["status"] == "ok"
 
 
 def test_ca18_future_last_attempt_and_force(env):

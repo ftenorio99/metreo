@@ -21,7 +21,7 @@ O diretório de estado é o de `files.state_dir()` (`$XDG_STATE_HOME/metreo`, ou
 Passos, nesta ordem:
 0. **Validação de `--codex`:** o caminho dado é tornado absoluto a partir do diretório atual, sem resolver links. Se não for arquivo regular executável (`os.path.isfile` e `os.access(..., X_OK)`), ou se o diretório dele contiver `:` (quebraria o `PATH`), é erro de uso: sai com 2, sem travar, consultar nem gravar (tabela "Saída").
 1. **Diretório e single-flight:** cria `codex_cli/` com `ensure_private_dir` (`0o700`) antes de qualquer trava. Um erro do sistema operacional nessa criação sai com 1 (estado inacessível, tabela "Saída"). Depois tenta a trava `codex_cli/collect.lock` sem esperar (prazo = agora). Ocupada: outra coleta está em andamento, e sai sem consultar nem gravar.
-2. **Intervalo mínimo:** lê o snapshot sob a trava curta `codex_cli/snapshot.lock` (prazo de 5 s) e solta a trava antes do passo 3 (ADR 0002: nunca durante subprocessos). Trava ocupada além do prazo: sai com 1, sem consultar nem gravar. Sem `--force`, a consulta é pulada quando `0 ≤ agora − last_attempt_at < intervalo`. A diferença exatamente 0 pula. O intervalo é de 120 s depois de `failed` e de 30 s depois de qualquer outro estado. Exatamente no intervalo, coleta. `last_attempt_at` no futuro (relógio corrigido para trás) não pula. Sem snapshot, coleta. `--force` ignora o intervalo, mas não a trava do passo 1.
+2. **Intervalo mínimo:** lê o snapshot sob a trava curta `codex_cli/snapshot.lock` (prazo de 5 s) e solta a trava antes do passo 3 (ADR 0002: nunca durante subprocessos). Trava ocupada além do prazo: sai com 1, sem consultar nem gravar. Sem `--force`, a consulta é pulada quando `0 ≤ agora − last_attempt_at < intervalo`. A diferença exatamente 0 pula. O intervalo é de 120 s depois de `failed` e de 30 s depois de qualquer outro estado. Exatamente no intervalo, coleta. `last_attempt_at` no futuro (relógio corrigido para trás) não pula. Sem snapshot, coleta. `--force` ignora o intervalo, mas não a trava do passo 1. O pulo depois de `ok` ou `waiting` sai com 0 e sem saída; depois de `failed` ou `absent`, sai com 1 e uma linha fixa em stderr (tabela de saída). Um `--codex` válido na chamada não fura o intervalo.
 3. **Localização:** com `--codex`, usa o caminho validado no passo 0. Sem `--codex`, usa `shutil.which("codex")` com o `PATH` do processo. Sem resultado, `absent`. Nunca executa `fnm`, `nvm` nem `volta`, e não acrescenta diretórios deles ao `PATH` além do diretório de `--codex`.
 4. **Consulta** (seção "Consulta ao app-server"), com prazo total de 45 s desde o início do processo.
 5. **Resultado:** converte a resposta num `CollectionResult` (seções "Formato esperado", "Mapeamento" e "Conta").
@@ -163,7 +163,9 @@ Nada em stdout. Em stderr, no máximo uma linha, sempre de texto fixo do METREO:
 |---|---|---|
 | `ok` | 0 | nada |
 | `waiting` | 0 | `codex: a resposta não trouxe nenhuma janela de limite` |
-| consulta pulada pelo intervalo mínimo | 0 | nada |
+| consulta pulada pelo intervalo mínimo depois de `ok` ou `waiting` | 0 | nada |
+| consulta pulada pelo intervalo mínimo depois de `failed` | 1 | `codex: coleta pulada: a última tentativa falhou (<motivo>); use --force para tentar de novo` (`<motivo>` é o `failure_reason` do snapshot) |
+| consulta pulada pelo intervalo mínimo depois de `absent` | 1 | `codex: coleta pulada: o harness não foi encontrado na última tentativa; use --force para tentar de novo` |
 | outra coleta em andamento | 0 | `codex: outra coleta já está em andamento` |
 | `absent` sem `--codex` | 1 | `codex: executável não encontrado no PATH; indique-o com --codex` |
 | `absent` com `--codex` (o arquivo sumiu depois da validação) | 1 | `codex: o caminho de --codex deixou de existir` |
