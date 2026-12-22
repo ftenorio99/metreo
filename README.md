@@ -1,25 +1,5 @@
 # METREO
 
-## Recuperação de estado local
-
-Os arquivos de estado ficam em `$XDG_STATE_HOME/metreo/`, ou em `~/.local/state/metreo/`
-quando `XDG_STATE_HOME` não é absoluto. Um histórico ou arquivo de deduplicação corrompido
-é preservado e sua operação retorna erro. Para reiniciar o domínio, mova o arquivo
-danificado para fora desse diretório. O conteúdo anterior não é recuperado automaticamente.
-
-Se um `snapshot.json` estiver corrompido, pare todos os coletores e aguarde o término de
-coletas em andamento antes de mover o arquivo danificado. A geração anterior não pode ser
-reconstituída pelo histórico. Depois disso, o harness pode iniciar um estado novo. Guarde
-o arquivo movido em local privado para análise ou recuperação manual.
-
-O histórico usa uma chave local protegida pelo Secret Service. Se o cofre estiver
-indisponível, suas operações falham sem alterar o histórico. Guarde um backup seguro do
-cofre: sem a chave original não é possível associar as séries antigas a novas leituras.
-Para iniciar um histórico novo após perda da chave, pare os escritores, mova os arquivos
-`history.json` de todos os harnesses e `history-key.json` para fora do diretório de estado,
-corrija o acesso ao cofre e reinicie a aplicação. O histórico arquivado depende da chave
-original para voltar a ser consultado.
-
 **AI Resource Intelligence**
 
 Produto independente, *local-first* e focado em Linux (Ubuntu/GNOME) voltado ao monitoramento, mensuração e inteligência de consumo de recursos de inteligência artificial.
@@ -34,14 +14,20 @@ Fundação do marco M1 em construção (Python 3.14 + `uv`, fronteira lógica en
 - Decisões de arquitetura:
   - [ADR 0001 — Stack Python 3.14, uv e fronteira de 4 camadas](docs/adr/0001-stack-python-ubuntu-gnome.md)
   - [ADR 0002 — Coordenação de estado compartilhado em disco local](docs/adr/0002-coordenacao-estado-compartilhado-local.md)
+  - [ADR 0003 — Contrato de snapshot versionado](docs/adr/0003-contrato-de-snapshot.md)
+  - [ADR 0004 — Persistência de histórico e deduplicação](docs/adr/0004-persistencia-historico-alertas.md) (status "proposto")
+
+## Como executar os comandos
+
+Ainda não há um comando `metreo` global: o empacotamento está previsto para o M4. Rode os comandos a partir da raiz do repositório com `uv run metreo`, depois de preparar o ambiente (veja [Desenvolvimento](#desenvolvimento)).
 
 ## Captura do Claude Code
 
 O METREO lê a franquia de 5 horas e de 7 dias do JSON que o Claude Code entrega à `statusLine`. Funciona sem a Fábrica Next e preserva a statusline que você já tem. Contrato completo na [SPEC-5](specs/SPEC-5.md).
 
 ```bash
-metreo claude install     # passa a entrada da statusLine pelo METREO
-metreo claude uninstall   # devolve a statusLine anterior
+uv run metreo claude install    # passa a entrada da statusLine pelo METREO
+uv run metreo claude uninstall  # devolve a statusLine anterior
 ```
 
 Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, `~/.claude`); configurações de projeto e gerenciadas ficam intocadas. O arquivo é regravado como JSON com 2 espaços. A captura fica em `$XDG_STATE_HOME/metreo/claude_code/` (sem a variável, `~/.local/state/metreo/claude_code/`).
@@ -65,9 +51,9 @@ Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, 
 O METREO consulta a franquia do Codex pelo próprio `codex app-server --stdio`, sem depender do `fnm` nem de uma versão fixa do Node. Contrato completo na [SPEC-6](specs/SPEC-6.md).
 
 ```bash
-metreo codex collect                                # acha o codex pelo PATH
-metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: fnm, nvm)
-metreo codex collect --force                        # ignora o intervalo mínimo
+uv run metreo codex collect                                # acha o codex pelo PATH
+uv run metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: fnm, nvm)
+uv run metreo codex collect --force                        # ignora o intervalo mínimo
 ```
 
 Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha, ou de o Codex não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de corrigir o `--codex`. Num ambiente sem o `node` do `fnm` ou do `nvm` no `PATH` (cron, serviço), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
@@ -87,22 +73,49 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 **Telemetria:** só para a consulta do METREO, o analytics da OpenAI e os exportadores OpenTelemetry ficam desligados por `-c`, sem alterar o seu `config.toml`. A consulta não se inscreve em experimentos, recusa a notificação que traz o nome da máquina e se identifica como `metreo` no user agent. A chamada ainda vai à OpenAI com a sua credencial do Codex, que o METREO nunca lê. A cada execução, o app-server também grava no `CODEX_HOME` (bancos sqlite, inclusive logs locais) e sincroniza plugins pela rede.
 
+## Coleta do Antigravity
+
+O METREO consulta a franquia do Google Antigravity pelo próprio `agy usage --json`, com a autenticação do Antigravity CLI. Requer o `agy` 1.5.22 ou superior; o login por chave de API do Gemini não é suportado. Contrato completo na [SPEC-7](specs/SPEC-7.md).
+
+```bash
+uv run metreo antigravity collect                            # acha o agy pelo PATH
+uv run metreo antigravity collect --agy "$(command -v agy)"  # caminho explícito do executável
+uv run metreo antigravity collect --force                    # ignora o intervalo mínimo
+```
+
+Cada execução faz no máximo uma consulta, com limite de 30 s. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de sucesso não imprime nada e sai com 0. O pulo depois de uma falha, ou de o `agy` não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de fazer o login.
+
+**O que é gravado:** a leitura vai para `antigravity/snapshot.json` sob o diretório de estado (`$XDG_STATE_HOME/metreo/`; sem a variável, `~/.local/state/metreo/`), com as séries de franquia e sem identificação da conta. Uma falha preserva a última leitura válida, marcada como indisponível.
+
+**Códigos de saída:**
+
+| Código | Situação |
+|---|---|
+| 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo depois de sucesso ou outra coleta em andamento |
+| 1 | `agy` não encontrado, falha na coleta, consulta pulada depois de um desses dois, `snapshot.json` corrompido (preservado), estado do METREO inacessível ou erro interno |
+| 2 | `--agy` não é um arquivo executável ou há erro de uso (opção desconhecida, valor ausente, ação ausente) |
+| 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
+
+**O que não é repassado ao `agy`:** ele recebe só uma lista fechada de variáveis (`PATH`, `HOME`, usuário, locale, fuso, `TMPDIR`, diretórios XDG de configuração, dados, cache e execução, D-Bus, certificados e proxy), sem entrada no stdin. Ficam de fora, entre outras, `GEMINI_API_KEY`, `GOOGLE_API_KEY` e `GOOGLE_APPLICATION_CREDENTIALS`. As variáveis de proxy passam, inclusive um usuário e senha embutidos.
+
+**O que não é coletado:** o METREO não lê nem altera os arquivos de credenciais do Antigravity, não extrai tokens, descarta o stderr do `agy` e não grava a saída bruta. A consulta feita pelo `agy` pode acessar o backend do Google e atualizar a configuração e o cache dele.
+
 ## Coleta do OpenCode Go
 
 O METREO consulta a franquia do OpenCode Go pela API HTTPS de uso, com a sua chave de API como token bearer. Contrato completo na [SPEC-8](specs/SPEC-8.md).
 
 ```bash
-metreo opencode-go key set      # lê a chave sem eco e a grava no cofre de segredos
-metreo opencode-go key status   # diz de onde a chave viria, sem mostrá-la
-metreo opencode-go key clear    # remove a chave do cofre
-metreo opencode-go collect      # consulta a API uma vez e grava o snapshot
-metreo opencode-go collect --force
+uv run metreo opencode-go key set     # lê a chave sem eco e a grava no cofre de segredos
+uv run metreo opencode-go key status  # diz de onde a chave viria, sem mostrá-la
+uv run metreo opencode-go key clear   # remove a chave do cofre
+uv run metreo opencode-go collect     # consulta a API uma vez e grava o snapshot
+uv run metreo opencode-go collect --force
 ```
 
 **Onde fica a chave:** no cofre de segredos do sistema (Secret Service/GNOME Keyring), na entrada `application metreo provider opencode-go`. O `key set` não aceita a chave como argumento: ele a pede sem eco no terminal, ou a lê do stdin. Para copiar a chave que o Resource Monitor já usa, sem que ela apareça na tela:
 
 ```bash
-secret-tool lookup application fabrica-monitor provider opencode-go | metreo opencode-go key set
+secret-tool lookup application fabrica-monitor provider opencode-go | uv run metreo opencode-go key set
 ```
 
 **Sessões headless/SSH:** sem cofre disponível, os comandos avisam `cofre de segredos indisponível` em vez de dizer que não há chave. Nesse caso, defina `METREO_OPENCODE_GO_API_KEY` só na sessão, a partir de uma fonte segura. Quando definida e não vazia, ela prevalece sobre o cofre. Se for inválida, a coleta falha em vez de recorrer ao cofre. Evite gravá-la em arquivos de shell (`.bashrc`), onde ficaria em texto plano. A variável `OPENCODE_API_KEY` não é lida.
@@ -122,20 +135,67 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 **O que nunca é exposto:** a chave não vai para arquivos do METREO, `argv`, stdout, stderr, snapshot nem para o ambiente de subprocessos. Os subprocessos são o `secret-tool` e a sonda (um processo Python do próprio METREO, que só verifica se o item existe no cofre e não lê nem recebe a chave). Os dois recebem só `PATH`, `HOME`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `LANG` e `LC_ALL`, e a chave vai só para o `secret-tool`, pelo stdin, no `key set`.
 
+## Recuperação de estado local
+
+Os arquivos de estado ficam em `$XDG_STATE_HOME/metreo/`, ou em `~/.local/state/metreo/`
+quando `XDG_STATE_HOME` não é absoluto. Um histórico ou arquivo de deduplicação corrompido
+é preservado e sua operação retorna erro. Para reiniciar o domínio, mova o arquivo
+danificado para fora desse diretório. O conteúdo anterior não é recuperado automaticamente.
+
+Se um `snapshot.json` estiver corrompido, pare todos os coletores e aguarde o término de
+coletas em andamento antes de mover o arquivo danificado. A geração anterior não pode ser
+reconstituída pelo histórico. Depois disso, o harness pode iniciar um estado novo. Guarde
+o arquivo movido em local privado para análise ou recuperação manual.
+
+O histórico usa uma chave local protegida pelo Secret Service. Se o cofre estiver
+indisponível, suas operações falham sem alterar o histórico. Guarde um backup seguro do
+cofre: sem a chave original não é possível associar as séries antigas a novas leituras.
+Para iniciar um histórico novo após perda da chave, pare os escritores, mova os arquivos
+`history.json` de todos os harnesses e `history-key.json` para fora do diretório de estado,
+corrija o acesso ao cofre e reinicie a aplicação. O histórico arquivado depende da chave
+original para voltar a ser consultado.
+
 ## Estrutura inicial
 
 ```text
 src/metreo/
-├── __init__.py          # Metadados do pacote (__version__)
-├── __main__.py          # Entrada `python -m metreo`
-├── core/                # Contratos neutros e utilitários compartilhados
-├── collectors/          # Camada de coleta de dados
-├── storage/             # Camada de persistência e coordenação local
-├── intelligence/        # Camada de inteligência operacional
-└── interfaces/          # Agregador neutro de superfícies (headless)
-    ├── cli/             # Interface de linha de comando (`metreo`)
-    ├── tui/             # Espaço reservado para a TUI (M1/F5)
-    └── gnome/           # Espaço reservado para o indicador GNOME (M4/F12)
+├── __init__.py              # Metadados do pacote (__version__)
+├── __main__.py              # Entrada `python -m metreo`
+├── secret_store.py          # Adaptador do Secret Service
+├── core/                    # Contratos neutros e utilitários compartilhados
+│   ├── drift.py             # Detecção de schema drift
+│   ├── merge.py             # Fusão de coletas com a última leitura
+│   ├── serialization.py     # Forma serializada do snapshot
+│   ├── snapshot.py          # Contrato de snapshot
+│   ├── staleness.py         # Atualidade das leituras
+│   └── validation.py        # Validação do contrato
+├── collectors/              # Camada de coleta de dados
+│   ├── antigravity.py       # Coletor do Google Antigravity
+│   ├── claude_code.py       # Captura do Claude Code
+│   ├── claude_settings.py   # Instalação na statusLine do Claude Code
+│   ├── codex_app_server.py  # Cliente do `codex app-server`
+│   ├── codex_cli.py         # Coletor do Codex CLI
+│   ├── opencode_go.py       # Coletor do OpenCode Go
+│   └── secret_store.py      # Reexport do adaptador do Secret Service
+├── storage/                 # Camada de persistência e coordenação local
+│   ├── dedup.py             # Deduplicação
+│   ├── files.py             # Diretório de estado, travas e escrita atômica
+│   ├── history.py           # Histórico
+│   ├── history_key.py       # Chave do histórico
+│   ├── records.py           # Arquivos JSON versionados
+│   ├── secret_store.py      # Reexport do adaptador do Secret Service
+│   └── snapshots.py         # Leitura e gravação de snapshots
+├── intelligence/            # Camada de inteligência operacional
+└── interfaces/              # Agregador neutro de superfícies (headless)
+    ├── cli/                 # Interface de linha de comando (`metreo`)
+    │   ├── main.py          # Entrada e subcomandos
+    │   ├── parser.py        # Ajuda e erros de uso em português
+    │   ├── antigravity.py   # `antigravity collect`
+    │   ├── claude.py        # `claude install` e `uninstall`
+    │   ├── codex.py         # `codex collect`
+    │   └── opencode_go.py   # `opencode-go collect` e `key`
+    ├── tui/                 # Espaço reservado para a TUI (M1/F5)
+    └── gnome/               # Espaço reservado para o indicador GNOME (M4/F12)
 ```
 
 ## Desenvolvimento
