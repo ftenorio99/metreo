@@ -193,7 +193,7 @@ O `|| :` é necessário porque o Claude Code apaga a linha quando o comando sai 
 
 ## Painel no terminal (TUI)
 
-`metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. As marcas são as do [`metreo status`](#consulta-do-estado). Exige um terminal interativo.
+`metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. Cada cartão diz o estado do harness e a fonte da leitura; cada janela mostra, com símbolo e texto, os atributos fora do normal: as marcas do [`metreo status`](#consulta-do-estado) e ainda `aguardando`, `estimado`, `parcial`, `completude desconhecida` e `bloqueio desconhecido`. A cor, ANSI, só reforça o texto. Um harness em falha mostra a última coleta bem-sucedida, a última tentativa e o motivo. Exige um terminal interativo.
 
 ```bash
 uv run metreo tui
@@ -204,6 +204,7 @@ uv run metreo tui
 | `r` | coleta agora, sem `--force` |
 | `1` a `4` | foca o cartão e rola até ele |
 | setas, `PgUp`, `PgDn` | rolam o conteúdo |
+| `?` | abre a ajuda, com os atalhos e os limites de coleta; `?` ou `Esc` volta |
 | `q` ou `Ctrl+C` | sai |
 
 **Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. O Claude Code continua passivo: a leitura dele vem da statusline. A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
