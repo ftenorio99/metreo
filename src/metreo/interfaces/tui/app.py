@@ -11,10 +11,12 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
 from textual.content import Content
+from textual.screen import Screen
 from textual.widgets import Static
 
 from metreo.core.presentation import HARNESS_NAMES
 from metreo.core.snapshot import Harness
+from metreo.core.staleness import DEFAULT_POLICIES
 from metreo.storage import files
 from metreo.storage.snapshots import SnapshotRead, read_all
 
@@ -24,13 +26,80 @@ from .collection import COMMANDS, Collections
 CYCLE_SECONDS = 60.0
 READ_SECONDS = 15.0
 TICK_SECONDS = 0.2
+# As quatro políticas têm a mesma idade máxima.
+_MAX_AGE_SECONDS = max(p.max_age for p in DEFAULT_POLICIES.values()).total_seconds()
 # Limites de largura da baseline (MET-P03).
 TWO_COLUMNS_FROM = 104
 SHORT_BAR_UP_TO = 48
 
-KEYS_HINT = "r atualizar · 1-4 focar · q sair"
+KEYS_HINT = "r atualizar · 1-4 focar · ? ajuda · q sair"
+HELP_HINT = "? ou Esc voltar · q sair"
 CLOSING = "encerrando coletas…"
 _SIGNAL_CODES = {signal.SIGINT: 0, signal.SIGTERM: 143, signal.SIGHUP: 129}
+
+
+# A cor só reforça o símbolo e o rótulo, que já dizem o estado.
+_TONES = {"ansi_green": "●", "ansi_yellow": "◌○◷≈◐□?", "ansi_red": "✗■!"}
+
+HELP_TEXT = f"""\
+Teclas
+  r              coleta agora, sem forçar
+  1 a 4          foca o cartão e rola até ele
+  setas          rolam o conteúdo
+  PgUp, PgDn     rolam uma página
+  ?              abre e fecha esta ajuda
+  Esc            fecha esta ajuda
+  q ou Ctrl+C    sai
+
+Leitura e limites de coleta
+
+Claude Code
+  Origem: statusline do Claude Code (coleta passiva).
+  O `r` não coleta o Claude Code: a leitura chega quando a sessão responde.
+
+Codex CLI
+  Origem: app-server do Codex CLI.
+  Intervalo mínimo entre coletas: 30 s (120 s depois de uma falha).
+
+Antigravity
+  Origem: comando /usage do agy.
+  Intervalo mínimo entre coletas: 30 s (120 s depois de uma falha).
+
+OpenCode Go
+  Origem: API do OpenCode Go.
+  Intervalo mínimo entre coletas: 30 s (120 s depois de uma falha).
+
+O painel coleta ao abrir e a cada {CYCLE_SECONDS:.0f} s.
+Uma leitura fica `antigo` depois de {_MAX_AGE_SECONDS:.0f} s.
+"""
+
+
+def _toned(content: Content) -> Content:
+    for color, symbols in _TONES.items():
+        content = content.highlight_regex(rf"[{symbols}] [^·\n]+", style=color)
+    return content
+
+
+class HelpScreen(Screen[None]):
+    """Atalhos e limites de coleta."""
+
+    CSS = """
+    #help { height: 1fr; overflow-y: scroll; scrollbar-size-vertical: 1; padding: 0 1; }
+    #help:focus { background-tint: transparent; }
+    #help-footer { dock: bottom; height: auto; }
+    """
+    BINDINGS = [
+        Binding("question_mark", "dismiss"),
+        Binding("escape", "dismiss"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="help"):
+            yield Static(HELP_TEXT, markup=False)
+        yield Static(HELP_HINT, id="help-footer", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#help").focus()
 
 
 def _utcnow() -> datetime:
@@ -51,6 +120,7 @@ class MetreoApp(App[None]):
     """
     BINDINGS = [
         Binding("r", "refresh_now"),
+        Binding("question_mark", "help"),
         *(Binding(str(number), f"focus_card({number - 1})") for number in range(1, 5)),
         Binding("q", "quit"),
         Binding("ctrl+c", "quit", priority=True),
@@ -76,6 +146,11 @@ class MetreoApp(App[None]):
         self._requested: dict[Harness, datetime | None] = {}
         self._unchanged: set[Harness] = set()
         self._exit_code: int | None = None
+
+    @property
+    def _panel(self) -> Screen:
+        """A tela do painel: com a ajuda aberta, `App.query` olha a tela do topo."""
+        return self.screen_stack[0]
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="scroll"):
@@ -128,11 +203,17 @@ class MetreoApp(App[None]):
         self._cycle()
         self._requested = requested
 
+    def action_help(self) -> None:
+        if self._exit_code is None:
+            self.push_screen(HelpScreen())
+
     def action_focus_card(self, index: int) -> None:
+        if self.screen is not self._panel:
+            return
         self._focused_card = index
         self._draw()
-        card = list(self.query(".card"))[index]
-        scroll = self.query_one("#scroll", VerticalScroll)
+        card = list(self._panel.query(".card"))[index]
+        scroll = self._panel.query_one("#scroll", VerticalScroll)
         self.call_after_refresh(scroll.scroll_to_widget, card, animate=False, top=True)
 
     async def action_quit(self) -> None:
@@ -146,7 +227,10 @@ class MetreoApp(App[None]):
         if self.collections.settled:
             self.exit(return_code=code)
         else:
-            self.query_one("#footer", Static).update(CLOSING)
+            # O aviso de encerramento é do painel.
+            if self.screen is not self._panel:
+                self.pop_screen()
+            self._panel.query_one("#footer", Static).update(CLOSING)
 
     def _cycle(self) -> None:
         self._requested = {}
@@ -169,7 +253,7 @@ class MetreoApp(App[None]):
 
     def _lay_out(self, width: int) -> None:
         columns = 2 if width >= TWO_COLUMNS_FROM else 1
-        self.query_one("#cards").styles.grid_size_columns = columns
+        self._panel.query_one("#cards").styles.grid_size_columns = columns
 
     def _draw(self, width: int | None = None) -> None:
         if self._exit_code is not None or not self._reads:
@@ -189,11 +273,11 @@ class MetreoApp(App[None]):
                 bar_cells=bar_cells,
                 collecting=harness in running,
             )
-            content = Content.styled(text.highlight, "bold")
+            content = _toned(Content.styled(text.highlight, "bold"))
             if text.body:
-                content = Content("\n\n").join([content, Content(text.body)])
+                content = Content("\n\n").join([content, _toned(Content(text.body))])
             focused = index == self._focused_card
-            card = self.query_one(f"#{harness.value}", Static)
+            card = self._panel.query_one(f"#{harness.value}", Static)
             card.set_class(focused, "-focused")
             marker = "▶ " if focused else ""
             card.border_title = f"{marker}{index + 1} {HARNESS_NAMES[harness]}"
@@ -205,7 +289,7 @@ class MetreoApp(App[None]):
                 f"\nsem nova coleta: {names} "
                 "(coleta recente, em andamento em outro processo ou estado inacessível)"
             )
-        self.query_one("#footer", Static).update(footer)
+        self._panel.query_one("#footer", Static).update(footer)
 
     def _handle_exception(self, error: Exception) -> None:
         """Erro inesperado: fecha sem traceback nem texto da exceção, que pode citar o estado."""

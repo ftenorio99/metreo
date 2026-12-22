@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -11,7 +12,16 @@ from textual.geometry import Region
 from textual.widgets import Static
 
 from metreo.core.presentation import format_local
-from metreo.core.snapshot import Blocking, Harness
+from metreo.core.snapshot import (
+    Availability,
+    Blocking,
+    CollectorStatus,
+    Completeness,
+    Harness,
+    Precision,
+)
+from metreo.core.staleness import DEFAULT_POLICIES
+from metreo.interfaces.cli import antigravity, codex, opencode_go
 from metreo.interfaces.tui import __main__ as entry
 from metreo.interfaces.tui import app as app_module
 from metreo.interfaces.tui.collection import COMMANDS, Collections
@@ -202,7 +212,7 @@ def test_number_keys_focus_and_scroll_to_cards() -> None:
     async def steps(pilot) -> None:
         app = world.app
         scroll = app.query_one("#scroll", VerticalScroll)
-        assert footer(app).strip() == "r atualizar · 1-4 focar · q sair"
+        assert footer(app).strip() == "r atualizar · 1-4 focar · ? ajuda · q sair"
         for number, harness in enumerate(Harness, start=1):
             await pilot.press(str(number))
             await pilot.pause()
@@ -229,6 +239,80 @@ def test_number_keys_focus_and_scroll_to_cards() -> None:
     scenario(world, steps, size=(60, 12))
 
 
+def test_help_screen_lists_keys_and_limits_and_returns_to_the_focused_card() -> None:
+    """Issue #12, CA3 e CA5: abre e fecha por teclado, rola em 80x24 e mantém o foco."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        app = world.app
+        await pilot.press("3")
+        for closing in ("escape", "question_mark"):
+            await pilot.press("question_mark")
+            await pilot.pause()
+            scroll = app.screen.query_one("#help", VerticalScroll)
+            text = str(scroll.query_one(Static).render())
+            for key in ("r ", "1 a 4", "setas", "PgUp, PgDn", "?", "Esc", "q ou Ctrl+C"):
+                assert f"\n  {key}" in text, key
+            for expected in (
+                "statusline do Claude Code (coleta passiva)",
+                "O `r` não coleta o Claude Code",
+                "app-server do Codex CLI",
+                "comando /usage do agy",
+                "API do OpenCode Go",
+                f"fica `antigo` depois de {180} s",
+            ):
+                assert expected in text
+            assert scroll.has_focus
+            await pilot.press("pagedown")
+            await pilot.pause(0.3)
+            assert scroll.scroll_y > 0
+            # Com a ajuda aberta, o ciclo, `r` e os números não quebram nem mudam o foco.
+            await pilot.press("r", "1")
+            await world.advance(pilot, 60)
+            await pilot.press(closing)
+            await pilot.pause()
+            assert len(app.screen_stack) == 1
+            assert card(app, Harness.ANTIGRAVITY).has_class("-focused")
+
+    scenario(world, steps, size=(80, 24))
+    for module in (codex, antigravity, opencode_go):
+        assert module.INTERVAL.total_seconds() == 30
+        assert module.INTERVAL_AFTER_FAILURE.total_seconds() == 120
+    assert {policy.max_age.total_seconds() for policy in DEFAULT_POLICIES.values()} == {180}
+
+
+def test_quit_from_the_help_screen_shows_the_closing_notice() -> None:
+    """Issue #12, CA5: `q` também sai pela ajuda."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        await pilot.press("question_mark", "q")
+        await pilot.pause()
+        assert footer(world.app).strip() == "encerrando coletas…"
+        world.finish(*COMMANDS.values())
+        await world.advance(pilot, 0.2)
+        assert world.app.return_code == 0
+
+    scenario(world, steps)
+
+
+def test_colors_are_only_ansi_and_cover_the_symbol_and_label(state) -> None:
+    """Issue #12, CA4: a cor reforça o texto."""
+    store(state, Harness.CODEX_CLI)
+    world = World()
+
+    async def steps(pilot) -> None:
+        content = card(world.app, Harness.CODEX_CLI).render()
+        colored = {
+            content.plain[span.start : span.end]: span.style
+            for span in content.spans
+            if span.style != "bold"
+        }
+        assert colored == {"● ok": "ansi_green"}
+
+    scenario(world, steps)
+
+
 def check_layout(world, width: int) -> None:
     app = world.app
     cards = [card(app, harness) for harness in Harness]
@@ -242,13 +326,27 @@ def check_layout(world, width: int) -> None:
     for expected in ("<1%", format_local(world.reset), "faltam 2h", "bloqueado", "antigo"):
         assert flat.count(expected) == 2, (width, expected, codex)
     assert flat.count("mais restritiva") == 1, (width, codex)
+    # Janela com todas as marcas e cartão em falha: nada partido no meio.
+    failed = screen_text(cards[3])
+    for expected in (
+        format_local(world.success),
+        format_local(world.now),
+        "motivo: tempo esgotado",
+        "✗ falha",
+        "× indisponível",
+        "□ bloqueio desconhecido",
+        "◷ antigo",
+        "≈ estimado",
+        "? completude desconhecida",
+    ):
+        assert expected in failed, (width, expected, failed)
     renewed = screen_text(cards[2])
     expected = f"renovação já passou ({format_local(world.renewed)})"
     assert " ".join(renewed.split()).count(expected) == 2, (width, renewed)
 
 
 def test_layout_follows_the_width_without_cutting(state) -> None:
-    """CA14: 1 ou 2 colunas, barra menor e nada cortado, também ao redimensionar."""
+    """CA14 (e CA5 da #12): 1 ou 2 colunas e nada cortado, também ao redimensionar."""
     now = app_module._utcnow()
     tight = metric(
         value=0.5, now=now, age=timedelta(minutes=10), blocking=Blocking.BLOCKED, account=ACCOUNT
@@ -256,13 +354,39 @@ def test_layout_follows_the_width_without_cutting(state) -> None:
     renewed = metric(Harness.ANTIGRAVITY, now=now, resets_in=timedelta(minutes=-5))
     store(state, Harness.CODEX_CLI, tight)
     store(state, Harness.ANTIGRAVITY, renewed)
+    harness = Harness.OPENCODE_GO
+    window = metric(
+        harness,
+        now=now,
+        age=timedelta(minutes=10),
+        account=ACCOUNT,
+        availability=Availability.UNAVAILABLE,
+        precision=Precision.ESTIMATED,
+        blocking=Blocking.UNKNOWN,
+    )
+    success = now - timedelta(days=1)
+    directory = state / harness.value
+    files.ensure_private_dir(directory)
+    save_snapshot(
+        directory / "snapshot.json",
+        replace(
+            snapshot(
+                harness,
+                replace(window, completeness=Completeness.UNKNOWN),
+                state=CollectorStatus.FAILED,
+                now=now,
+            ),
+            last_success_at=success,
+        ),
+    )
     world = World()
     world.now = now
+    world.success = success
     world.reset = tight.identity.resets_at
     world.renewed = renewed.identity.resets_at
 
     async def steps(pilot) -> None:
-        for width in (104, 103, 49, 48, 40, 104):
+        for width in (104, 103, 80, 49, 48, 40, 104):
             await pilot.resize_terminal(width, 60)
             await pilot.pause()
             check_layout(world, width)
