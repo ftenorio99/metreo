@@ -4,87 +4,40 @@ Só lê: não inicia subprocesso, não acessa a rede, não obtém trava nem grav
 """
 
 import json
-import math
 import sys
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from metreo.core.bottleneck import has_renewed, most_restrictive
-from metreo.core.serialization import to_display_dict
-from metreo.core.snapshot import (
-    Availability,
-    Blocking,
-    CollectorSnapshot,
-    CollectorStatus,
-    Harness,
-    Precision,
-    QuotaMetric,
+from metreo.core.presentation import (
+    EMPTY_MARKS,
+    FIRST_READ_COMMANDS,
+    HARNESS_NAMES,
+    NEVER_COLLECTED,
+    READ_ERROR_TEXTS,
+    STATE_TEXTS,
+    format_duration,
+    format_local,
+    format_percent,
+    metric_marks,
 )
-from metreo.core.staleness import DEFAULT_POLICIES, Freshness, evaluate_freshness
+from metreo.core.serialization import to_display_dict
+from metreo.core.snapshot import CollectorSnapshot, CollectorStatus, Harness, QuotaMetric
+from metreo.core.staleness import DEFAULT_POLICIES
 from metreo.storage import files
 from metreo.storage.snapshots import ReadError, SnapshotRead, read_all
 
 FORMAT_VERSION = 1
 
-# Harness -> (nome no resumo, em `--statusline`, em `--tmux`, comando que gera a primeira leitura).
-_HARNESSES = {
-    Harness.CLAUDE_CODE: ("Claude Code", "Claude", "CC", "metreo claude install"),
-    Harness.CODEX_CLI: ("Codex CLI", "Codex", "CX", "metreo codex collect"),
-    Harness.ANTIGRAVITY: ("Antigravity", "Antigravity", "AG", "metreo antigravity collect"),
-    Harness.OPENCODE_GO: ("OpenCode Go", "OpenCode Go", "OC", "metreo opencode-go collect"),
-}
-_STATES = {
-    CollectorStatus.OK: "ok",
-    CollectorStatus.WAITING: "aguardando leitura",
-    CollectorStatus.FAILED: "falha na coleta",
-    CollectorStatus.ABSENT: "harness não encontrado",
-    CollectorStatus.DISABLED: "desabilitado",
-}
-_READ_ERRORS = {
-    ReadError.CORRUPT_STATE: "erro de leitura (snapshot corrompido ou de outra versão)",
-    ReadError.UNREADABLE: "erro de leitura (sem acesso ao snapshot)",
+# Harness -> nome em `--statusline` e em `--tmux`.
+_SHORT_NAMES = {
+    Harness.CLAUDE_CODE: ("Claude", "CC"),
+    Harness.CODEX_CLI: ("Codex", "CX"),
+    Harness.ANTIGRAVITY: ("Antigravity", "AG"),
+    Harness.OPENCODE_GO: ("OpenCode Go", "OC"),
 }
 
 Reads = Mapping[Harness, SnapshotRead]
-
-
-def format_percent(value: float | None, precision: Precision) -> str:
-    """% restante, inteiro arredondado para baixo; sem valor, `--`."""
-    if value is None:
-        return "--"
-    value = round(value, 6)
-    text = "<1%" if 0 < value < 1 else f"{math.floor(value)}%"
-    return f"~{text}" if precision is Precision.ESTIMATED else text
-
-
-def format_duration(delta: timedelta) -> str:
-    """As duas maiores unidades, truncada."""
-    minutes = int(delta.total_seconds() // 60)
-    if minutes < 1:
-        return "<1m"
-    hours, minutes = divmod(minutes, 60)
-    days, hours = divmod(hours, 24)
-    if days:
-        return f"{days}d{hours}h"
-    if hours:
-        return f"{hours}h{minutes}m"
-    return f"{minutes}m"
-
-
-def _marks(snapshot: CollectorSnapshot, metric: QuotaMetric, now: datetime) -> list[str]:
-    marks = []
-    if metric.blocking is Blocking.BLOCKED:
-        marks.append("bloqueado")
-    if snapshot.status is CollectorStatus.FAILED:
-        marks.append("falha")
-    elif snapshot.status is CollectorStatus.ABSENT:
-        marks.append("ausente")
-    elif metric.availability is Availability.UNAVAILABLE:
-        marks.append("indisponível")
-    freshness = evaluate_freshness(metric, DEFAULT_POLICIES[snapshot.harness], now)
-    if freshness is Freshness.STALE or (not metric.has_value and has_renewed(metric, now)):
-        marks.append("antigo")
-    return marks
 
 
 def _compact_text(read: SnapshotRead, now: datetime, countdown: bool) -> str:
@@ -97,31 +50,26 @@ def _compact_text(read: SnapshotRead, now: datetime, countdown: bool) -> str:
         return "desabilitado"
     metric = most_restrictive(snapshot.metrics, now)
     if metric is None:
-        fallback = {CollectorStatus.FAILED: "falha", CollectorStatus.ABSENT: "ausente"}
-        return fallback.get(snapshot.status, "sem leitura")
+        return EMPTY_MARKS.get(snapshot.status, "sem leitura")
     parts = [format_percent(metric.remaining_percent, metric.precision), metric.identity.window]
     resets_at = metric.identity.resets_at
     if countdown and resets_at is not None and resets_at > now:
         parts.append(f"({format_duration(resets_at - now)})")
-    return " ".join(parts + _marks(snapshot, metric, now))
+    return " ".join(parts + metric_marks(snapshot, metric, now))
 
 
 def render_statusline(reads: Reads, now: datetime) -> str:
     return " | ".join(
-        f"{_HARNESSES[harness][1]} {_compact_text(read, now, countdown=True)}"
+        f"{_SHORT_NAMES[harness][0]} {_compact_text(read, now, countdown=True)}"
         for harness, read in reads.items()
     )
 
 
 def render_tmux(reads: Reads, now: datetime) -> str:
     return " | ".join(
-        f"{_HARNESSES[harness][2]} {_compact_text(read, now, countdown=False)}"
+        f"{_SHORT_NAMES[harness][1]} {_compact_text(read, now, countdown=False)}"
         for harness, read in reads.items()
     )
-
-
-def _local(moment: datetime) -> str:
-    return moment.astimezone().strftime("%d/%m/%Y %H:%M")
 
 
 def _window_line(
@@ -134,31 +82,31 @@ def _window_line(
     parts = [f"{name}: {format_percent(metric.remaining_percent, metric.precision)} restante"]
     if identity.resets_at is not None:
         if has_renewed(metric, now):
-            parts.append(f"renovação já passou ({_local(identity.resets_at)})")
+            parts.append(f"renovação já passou ({format_local(identity.resets_at)})")
         else:
             left = format_duration(identity.resets_at - now)
-            parts.append(f"renova em {_local(identity.resets_at)} (faltam {left})")
+            parts.append(f"renova em {format_local(identity.resets_at)} (faltam {left})")
     if restrictive:
         parts.append("mais restritiva")
-    parts.extend(_marks(snapshot, metric, now))
+    parts.extend(metric_marks(snapshot, metric, now))
     return "  " + "; ".join(parts)
 
 
 def _summary_block(harness: Harness, read: SnapshotRead, now: datetime) -> str:
-    name, command = _HARNESSES[harness][0], _HARNESSES[harness][3]
+    name = HARNESS_NAMES[harness]
     if read.error is not None:
-        return f"{name}: {_READ_ERRORS[read.error]}"
+        return f"{name}: {READ_ERROR_TEXTS[read.error]}"
     snapshot = read.snapshot
     if snapshot is None:
-        return f"{name}: nunca foi coletado ou não está instalado; rode `{command}`"
-    state = _STATES[snapshot.status]
+        return f"{name}: {NEVER_COLLECTED}; rode `{FIRST_READ_COMMANDS[harness]}`"
+    state = STATE_TEXTS[snapshot.status]
     if snapshot.failure_reason is not None:
         state += f" ({snapshot.failure_reason.value})"
     lines = [f"{name}: {state}"]
     if snapshot.last_success_at is not None:
-        lines.append(f"  última leitura válida: {_local(snapshot.last_success_at)}")
+        lines.append(f"  última leitura válida: {format_local(snapshot.last_success_at)}")
     if snapshot.last_attempt_at is not None:
-        lines.append(f"  última tentativa: {_local(snapshot.last_attempt_at)}")
+        lines.append(f"  última tentativa: {format_local(snapshot.last_attempt_at)}")
     chosen = most_restrictive(snapshot.metrics, now)
     lines.extend(
         _window_line(snapshot, metric, now, metric is chosen) for metric in snapshot.metrics

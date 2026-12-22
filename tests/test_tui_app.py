@@ -1,0 +1,346 @@
+"""App da TUI (issue #11) com processo e relógios falsos: ciclos, teclas, layout e erros."""
+
+import asyncio
+import subprocess
+import sys
+from datetime import timedelta
+
+import pytest
+from textual.containers import VerticalScroll
+from textual.geometry import Region
+from textual.widgets import Static
+
+from metreo.core.presentation import format_local
+from metreo.core.snapshot import Blocking, Harness
+from metreo.interfaces.tui import __main__ as entry
+from metreo.interfaces.tui import app as app_module
+from metreo.interfaces.tui.collection import COMMANDS, Collections
+from metreo.storage import files
+from metreo.storage.snapshots import save_snapshot
+from test_status_cli import ACCOUNT, metric, snapshot
+
+
+class Child:
+    def __init__(self, argv, **kwargs) -> None:
+        self.argv, self.kwargs = argv, kwargs
+        self.command = argv[-2]
+        self.code = None
+        self.terminated = 0
+
+    def poll(self):
+        return self.code
+
+    def terminate(self) -> None:
+        self.terminated += 1
+
+
+class World:
+    """Processos, relógio monotônico e relógio de parede sob controle do teste."""
+
+    def __init__(self, environ=None) -> None:
+        self.children: list[Child] = []
+        self.seconds = 1000.0
+        # Relógio de parede parado, para os textos não mudarem sozinhos.
+        self.now = app_module._utcnow()
+        self.collections = Collections(self.spawn, environ or {}, lambda: self.seconds)
+        self.app = app_module.MetreoApp(self.collections, lambda: self.now, lambda: self.seconds)
+
+    def spawn(self, argv, **kwargs) -> Child:
+        child = Child(argv, **kwargs)
+        self.children.append(child)
+        return child
+
+    def spawned(self) -> list[str]:
+        return [child.command for child in self.children]
+
+    def finish(self, *commands: str, code: int = 0) -> None:
+        for child in self.children:
+            if child.command in commands:
+                child.code = code
+
+    async def advance(self, pilot, seconds: float) -> None:
+        self.seconds += seconds
+        self.app.tick()
+        await pilot.pause()
+
+
+@pytest.fixture(autouse=True)
+def state(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    return files.state_dir()
+
+
+def store(state, harness, *metrics, attempt=None) -> None:
+    now = app_module._utcnow()
+    directory = state / harness.value
+    files.ensure_private_dir(directory)
+    metrics = metrics or (metric(harness, account=ACCOUNT, now=now),)
+    save_snapshot(directory / "snapshot.json", snapshot(harness, *metrics, now=attempt or now))
+
+
+def screen_text(widget) -> str:
+    """Texto desenhado do widget, sem a borda."""
+    width, height = widget.outer_size
+    strips = widget.render_lines(Region(0, 0, width, height))
+    return "\n".join(strip.text.strip("│┃╭╮╰╯┏┓┗┛─━ ") for strip in strips)
+
+
+def card(app, harness) -> Static:
+    return app.query_one(f"#{harness.value}", Static)
+
+
+def footer(app) -> str:
+    return screen_text(app.query_one("#footer", Static))
+
+
+def scenario(world, steps, size=(120, 40)) -> None:
+    async def run() -> None:
+        async with world.app.run_test(size=size) as pilot:
+            await pilot.pause()
+            await steps(pilot)
+
+    asyncio.run(run())
+
+
+def test_cycles_start_at_open_and_every_60_seconds() -> None:
+    """CA8: coleta em paralelo ao abrir e a cada 60 s, sem `--force` e sem Claude Code."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        assert world.spawned() == ["codex", "antigravity", "opencode-go"]
+        first = world.children[0]
+        assert first.argv == [sys.executable, "-I", "-m", "metreo", "codex", "collect"]
+        assert first.kwargs["stdout"] == first.kwargs["stderr"] == subprocess.DEVNULL
+        assert first.kwargs["stdin"] == subprocess.DEVNULL
+        world.finish(*COMMANDS.values(), code=1)
+        await world.advance(pilot, 59.9)
+        assert len(world.children) == 3
+        await world.advance(pilot, 0.1)
+        assert world.spawned()[3:] == ["codex", "antigravity", "opencode-go"]
+
+    scenario(world, steps)
+
+
+def test_running_collection_is_not_duplicated() -> None:
+    """CA9: nem no ciclo seguinte nem com `r`."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        world.finish("antigravity", "opencode-go")
+        await world.advance(pilot, 1)
+        await pilot.press("r")
+        assert world.spawned()[3:] == ["antigravity", "opencode-go"]
+        world.finish("antigravity", "opencode-go")
+        await world.advance(pilot, 59)
+        assert world.spawned()[5:] == ["antigravity", "opencode-go"]
+
+    scenario(world, steps)
+
+
+def test_state_is_reread_on_finish_and_every_15_seconds(state, monkeypatch) -> None:
+    """CA10: releitura, e nenhum redesenho antes disso."""
+    world = World()
+    drawn = []
+    original = app_module.card_text
+    monkeypatch.setattr(
+        app_module, "card_text", lambda *a, **k: drawn.append(a[0]) or original(*a, **k)
+    )
+
+    async def steps(pilot) -> None:
+        claude = card(world.app, Harness.CLAUDE_CODE)
+        store(state, Harness.CLAUDE_CODE)
+        drawn.clear()
+        await world.advance(pilot, 14.9)
+        assert drawn == []
+        assert "nunca foi coletado" in screen_text(claude)
+        await world.advance(pilot, 0.1)
+        assert "42%" in screen_text(claude)
+
+        codex = card(world.app, Harness.CODEX_CLI)
+        assert "coletando…" in screen_text(codex)
+        store(state, Harness.CODEX_CLI)
+        world.finish("codex")
+        await world.advance(pilot, 0.2)
+        assert "42%" in screen_text(codex)
+        assert "coletando…" not in screen_text(codex)
+
+    scenario(world, steps)
+
+
+def test_refresh_reports_harnesses_without_a_new_attempt(state) -> None:
+    """CA12: `r` sem `--force`, sem reiniciar os 60 s, com aviso até o próximo ciclo."""
+    before = app_module._utcnow() - timedelta(seconds=5)
+    for harness in COMMANDS:
+        store(state, harness, attempt=before)
+    world = World()
+
+    async def steps(pilot) -> None:
+        world.finish(*COMMANDS.values())
+        await world.advance(pilot, 30)
+        await pilot.press("r")
+        assert len(world.children) == 6
+        assert "--force" not in [word for child in world.children for word in child.argv]
+        store(state, Harness.CODEX_CLI)
+        world.finish(*COMMANDS.values())
+        await world.advance(pilot, 1)
+        notice = " ".join(footer(world.app).split())
+        assert (
+            "sem nova coleta: Antigravity, OpenCode Go "
+            "(coleta recente, em andamento em outro processo ou estado inacessível)"
+        ) in notice
+        await world.advance(pilot, 29)
+        assert len(world.children) == 9
+        assert "sem nova coleta" not in footer(world.app)
+
+    scenario(world, steps)
+
+
+def test_number_keys_focus_and_scroll_to_cards() -> None:
+    """CA13: foco por borda e símbolo, rolagem por teclado e rodapé."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        app = world.app
+        scroll = app.query_one("#scroll", VerticalScroll)
+        assert footer(app).strip() == "r atualizar · 1-4 focar · q sair"
+        for number, harness in enumerate(Harness, start=1):
+            await pilot.press(str(number))
+            await pilot.pause()
+            focused = card(app, harness)
+            assert focused.border_title.startswith(f"▶ {number} ")
+            assert focused.styles.border_top[0] == "heavy"
+            assert len(app.query(".-focused")) == 1
+            assert scroll.region.overlaps(focused.region)
+        assert scroll.scroll_y > 0
+        await pilot.press("1")
+        await pilot.pause()
+        assert scroll.scroll_y == 0
+        for key in ("down", "pagedown"):
+            before = scroll.scroll_target_y
+            await pilot.press(key)
+            await pilot.pause(0.3)
+            assert scroll.scroll_target_y > before
+        for key in ("up", "pageup"):
+            before = scroll.scroll_target_y
+            await pilot.press(key)
+            await pilot.pause(0.3)
+            assert scroll.scroll_target_y < before
+
+    scenario(world, steps, size=(60, 12))
+
+
+def check_layout(world, width: int) -> None:
+    app = world.app
+    cards = [card(app, harness) for harness in Harness]
+    columns = 2 if width >= 104 else 1
+    assert len({widget.region.x for widget in cards}) == columns
+    codex = screen_text(cards[1])
+    cells = 10 if width <= 48 else 20
+    assert sum(codex.count(char) for char in "█░") == cells
+    flat = " ".join(codex.split())
+    # No destaque e na linha da janela: um corte num deles não pode ficar escondido pelo outro.
+    for expected in ("<1%", format_local(world.reset), "faltam 2h", "bloqueado", "antigo"):
+        assert flat.count(expected) == 2, (width, expected, codex)
+    assert flat.count("mais restritiva") == 1, (width, codex)
+    renewed = screen_text(cards[2])
+    expected = f"renovação já passou ({format_local(world.renewed)})"
+    assert " ".join(renewed.split()).count(expected) == 2, (width, renewed)
+
+
+def test_layout_follows_the_width_without_cutting(state) -> None:
+    """CA14: 1 ou 2 colunas, barra menor e nada cortado, também ao redimensionar."""
+    now = app_module._utcnow()
+    tight = metric(
+        value=0.5, now=now, age=timedelta(minutes=10), blocking=Blocking.BLOCKED, account=ACCOUNT
+    )
+    renewed = metric(Harness.ANTIGRAVITY, now=now, resets_in=timedelta(minutes=-5))
+    store(state, Harness.CODEX_CLI, tight)
+    store(state, Harness.ANTIGRAVITY, renewed)
+    world = World()
+    world.now = now
+    world.reset = tight.identity.resets_at
+    world.renewed = renewed.identity.resets_at
+
+    async def steps(pilot) -> None:
+        for width in (104, 103, 49, 48, 40, 104):
+            await pilot.resize_terminal(width, 60)
+            await pilot.pause()
+            check_layout(world, width)
+
+    scenario(world, steps, size=(104, 60))
+
+
+def test_quit_waits_for_the_collections_up_to_6_seconds() -> None:
+    """CA15: um `SIGTERM` por coleta, aviso na tela e espera limitada, sem `SIGKILL`."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        await pilot.press("q")
+        await pilot.pause()
+        assert footer(world.app).strip() == "encerrando coletas…"
+        await pilot.press("q", "r")
+        await world.advance(pilot, 5.9)
+        assert world.app.is_running
+        assert world.app.return_code is None
+        # `Child` não tem `kill`: um `SIGKILL` no fim do prazo quebraria o teste.
+        await world.advance(pilot, 0.1)
+        assert world.app.return_code == 0
+
+    scenario(world, steps)
+    world.collections.wait()
+    assert len(world.children) == 3
+    assert [child.terminated for child in world.children] == [1, 1, 1]
+
+
+def test_quit_ends_as_soon_as_the_collections_finish() -> None:
+    """CA15: sem esperar o prazo quando não resta coleta."""
+    world = World()
+
+    async def steps(pilot) -> None:
+        await pilot.press("q")
+        assert world.app.return_code is None
+        world.finish(*COMMANDS.values(), code=143)
+        await world.advance(pilot, 0.2)
+        assert world.app.return_code == 0
+
+    scenario(world, steps)
+
+
+def test_interrupt_before_the_app_opens_exits_quietly(monkeypatch, capsys) -> None:
+    """CA15: `Ctrl+C` enquanto o Textual ainda carrega sai com 0 e sem traceback."""
+
+    def interrupt(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(app_module.MetreoApp, "run", interrupt)
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: True, raising=False)
+
+    with pytest.raises(SystemExit) as exit_info:
+        entry.run()
+
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("target", ["read_all", "card_text", "start_all"])
+def test_unexpected_error_closes_without_details(target, monkeypatch, capsys) -> None:
+    """CA18: código 1 e só a mensagem genérica."""
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("texto secreto da exceção")
+
+    if target == "start_all":
+        monkeypatch.setattr(Collections, target, explode)
+    else:
+        monkeypatch.setattr(app_module, target, explode)
+    original = app_module.MetreoApp.run
+    monkeypatch.setattr(app_module.MetreoApp, "run", lambda self: original(self, headless=True))
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        monkeypatch.setattr(stream, "isatty", lambda: True, raising=False)
+
+    assert entry.main() == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == "metreo: erro interno do METREO\n"
+    assert captured.out == ""

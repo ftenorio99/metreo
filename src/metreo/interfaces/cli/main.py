@@ -1,6 +1,8 @@
 """Ponto de entrada da CLI do METREO."""
 
 import argparse
+import os
+import sys
 from collections.abc import Sequence
 
 from metreo import __version__
@@ -14,6 +16,7 @@ Exemplos:
   metreo antigravity collect  coleta a franquia do Antigravity
   metreo opencode-go collect  coleta a franquia do OpenCode Go
   metreo status               mostra a franquia já gravada, sem coletar
+  metreo tui                  abre o painel interativo no terminal
 """
 
 
@@ -80,6 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
         formats.add_argument(
             f"--{name}", dest="format", action="store_const", const=name, help=help_text
         )
+    commands.add_parser("tui", help="painel interativo no terminal")
     return parser
 
 
@@ -94,6 +98,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "status":
         return status.status(args.format)
+
+    if args.command == "tui":
+        # A CLI não importa a TUI (ADR 0001): o processo é trocado, e só ele carrega o Textual.
+        os.execv(sys.executable, [sys.executable, "-I", "-m", "metreo.interfaces.tui"])
 
     if args.command == "claude":
         if args.action == "install":

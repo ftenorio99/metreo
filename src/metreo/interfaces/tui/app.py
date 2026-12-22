@@ -1,0 +1,215 @@
+"""Painel Textual: quatro cartões lidos do estado compartilhado, operados por teclado."""
+
+import asyncio
+import signal
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from textual import events
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Container, VerticalScroll
+from textual.content import Content
+from textual.widgets import Static
+
+from metreo.core.presentation import HARNESS_NAMES
+from metreo.core.snapshot import Harness
+from metreo.storage import files
+from metreo.storage.snapshots import SnapshotRead, read_all
+
+from .cards import card_text
+from .collection import COMMANDS, Collections
+
+CYCLE_SECONDS = 60.0
+READ_SECONDS = 15.0
+TICK_SECONDS = 0.2
+# Limites de largura da baseline (MET-P03).
+TWO_COLUMNS_FROM = 104
+SHORT_BAR_UP_TO = 48
+
+KEYS_HINT = "r atualizar · 1-4 focar · q sair"
+CLOSING = "encerrando coletas…"
+_SIGNAL_CODES = {signal.SIGINT: 0, signal.SIGTERM: 143, signal.SIGHUP: 129}
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class MetreoApp(App[None]):
+    ENABLE_COMMAND_PALETTE = False
+    ALLOW_SELECT = False
+    # Só cores ANSI, para o painel herdar a paleta do terminal.
+    CSS = """
+    #scroll { height: 1fr; overflow-y: scroll; scrollbar-size-vertical: 1; }
+    #scroll:focus { background-tint: transparent; }
+    #cards { layout: grid; grid-size: 1; grid-rows: auto; height: auto; }
+    .card { height: auto; padding: 0 1; border: round ansi_default; }
+    .card.-focused { border: heavy ansi_default; }
+    #footer { dock: bottom; height: auto; }
+    """
+    BINDINGS = [
+        Binding("r", "refresh_now"),
+        *(Binding(str(number), f"focus_card({number - 1})") for number in range(1, 5)),
+        Binding("q", "quit"),
+        Binding("ctrl+c", "quit", priority=True),
+        Binding("ctrl+q", "quit", priority=True),
+    ]
+
+    def __init__(
+        self,
+        collections: Collections,
+        clock: Callable[[], datetime] = _utcnow,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        super().__init__(ansi_color=True)
+        self.collections = collections
+        self.failed = False
+        self._clock = clock
+        self._monotonic = monotonic
+        self._reads: dict[Harness, SnapshotRead] = {}
+        self._now = clock()
+        self._next_cycle = self._next_read = 0.0
+        self._focused_card: int | None = None
+        # `r` em andamento: `last_attempt_at` de cada harness na hora do pedido.
+        self._requested: dict[Harness, datetime | None] = {}
+        self._unchanged: set[Harness] = set()
+        self._exit_code: int | None = None
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="scroll"):
+            with Container(id="cards"):
+                for harness in Harness:
+                    yield Static(id=harness.value, classes="card", markup=False)
+        yield Static(KEYS_HINT, id="footer", markup=False)
+
+    def on_mount(self) -> None:
+        self.theme = "ansi-dark"
+        loop = asyncio.get_running_loop()
+        for signum, code in _SIGNAL_CODES.items():
+            loop.add_signal_handler(signum, self._close, code)
+        self.query_one("#scroll").focus()
+        self._lay_out(self.size.width)
+        now = self._monotonic()
+        self._next_read = now + READ_SECONDS
+        # O que está gravado aparece antes de qualquer coleta.
+        self._read()
+        self._cycle()
+        self._next_cycle = now + CYCLE_SECONDS
+        self.set_interval(TICK_SECONDS, self.tick)
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._lay_out(event.size.width)
+        self._draw(event.size.width)
+
+    def tick(self) -> None:
+        """Recolhe as coletas terminadas e dispara o que venceu."""
+        if self._exit_code is not None:
+            if self.collections.settled:
+                self.exit(return_code=self._exit_code)
+            return
+        done = self.collections.reap()
+        now = self._monotonic()
+        read_due = now >= self._next_read
+        if read_due:
+            self._next_read = now + READ_SECONDS
+        if done or read_due:
+            self._read(done)
+        if now >= self._next_cycle:
+            self._next_cycle = now + CYCLE_SECONDS
+            self._cycle()
+
+    def action_refresh_now(self) -> None:
+        if self._exit_code is not None:
+            return
+        self._read()
+        requested = {harness: self._last_attempt(harness) for harness in COMMANDS}
+        self._cycle()
+        self._requested = requested
+
+    def action_focus_card(self, index: int) -> None:
+        self._focused_card = index
+        self._draw()
+        card = list(self.query(".card"))[index]
+        scroll = self.query_one("#scroll", VerticalScroll)
+        self.call_after_refresh(scroll.scroll_to_widget, card, animate=False, top=True)
+
+    async def action_quit(self) -> None:
+        self._close(0)
+
+    def _close(self, code: int) -> None:
+        if self._exit_code is not None:
+            return
+        self._exit_code = code
+        self.collections.terminate()
+        if self.collections.settled:
+            self.exit(return_code=code)
+        else:
+            self.query_one("#footer", Static).update(CLOSING)
+
+    def _cycle(self) -> None:
+        self._requested = {}
+        self._unchanged = set()
+        self.collections.start_all()
+        self._draw()
+
+    def _last_attempt(self, harness: Harness) -> datetime | None:
+        snapshot = self._reads[harness].snapshot
+        return None if snapshot is None else snapshot.last_attempt_at
+
+    def _read(self, done: list[Harness] | None = None) -> None:
+        self._reads = read_all(files.state_dir())
+        self._now = self._clock()
+        for harness in done or ():
+            if harness in self._requested:
+                if self._last_attempt(harness) == self._requested.pop(harness):
+                    self._unchanged.add(harness)
+        self._draw()
+
+    def _lay_out(self, width: int) -> None:
+        columns = 2 if width >= TWO_COLUMNS_FROM else 1
+        self.query_one("#cards").styles.grid_size_columns = columns
+
+    def _draw(self, width: int | None = None) -> None:
+        if self._exit_code is not None or not self._reads:
+            return
+        width = width or self.size.width
+        columns = 2 if width >= TWO_COLUMNS_FROM else 1
+        # Sobram as colunas menos a barra de rolagem, a borda e o espaçamento do cartão.
+        inner = (width - 1) // columns - 4
+        bar_cells = 10 if width <= SHORT_BAR_UP_TO else 20
+        running = self.collections.running
+        for index, harness in enumerate(Harness):
+            text = card_text(
+                harness,
+                self._reads[harness],
+                self._now,
+                width=inner,
+                bar_cells=bar_cells,
+                collecting=harness in running,
+            )
+            content = Content.styled(text.highlight, "bold")
+            if text.body:
+                content = Content("\n\n").join([content, Content(text.body)])
+            focused = index == self._focused_card
+            card = self.query_one(f"#{harness.value}", Static)
+            card.set_class(focused, "-focused")
+            marker = "▶ " if focused else ""
+            card.border_title = f"{marker}{index + 1} {HARNESS_NAMES[harness]}"
+            card.update(content)
+        footer = KEYS_HINT
+        if self._unchanged:
+            names = ", ".join(HARNESS_NAMES[h] for h in COMMANDS if h in self._unchanged)
+            footer += (
+                f"\nsem nova coleta: {names} "
+                "(coleta recente, em andamento em outro processo ou estado inacessível)"
+            )
+        self.query_one("#footer", Static).update(footer)
+
+    def _handle_exception(self, error: Exception) -> None:
+        """Erro inesperado: fecha sem traceback nem texto da exceção, que pode citar o estado."""
+        self.failed = True
+        self._return_code = 1
+        self.collections.terminate()
+        self._close_messages_no_wait()
