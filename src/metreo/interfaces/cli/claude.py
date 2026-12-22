@@ -15,9 +15,10 @@ from pathlib import Path
 
 from metreo.collectors import claude_code, claude_settings
 from metreo.collectors.claude_settings import Refusal
-from metreo.core.merge import CollectionResult
-from metreo.core.snapshot import FailureReason
+from metreo.core.merge import CollectionResult, merge_snapshot
+from metreo.core.snapshot import FailureReason, Harness
 from metreo.storage import files
+from metreo.storage.snapshots import load_snapshot_strict, save_snapshot
 
 LOCK_SECONDS = 5.0
 CAPTURE_LOCK_SECONDS = 0.2
@@ -68,6 +69,12 @@ def _write_registry(state: Path, config: str) -> None:
 
 def _forget(state: Path, name: str) -> None:
     (_claude_dir(state) / name).unlink(missing_ok=True)
+
+
+def _forget_readings(state: Path) -> None:
+    """Apaga a captura e o snapshot derivado dela."""
+    _forget(state, "capture.json")
+    _forget(state, "snapshot.json")
 
 
 def _is_complete_command(command: str) -> bool:
@@ -237,7 +244,7 @@ def _install() -> list[str]:
 
         def record() -> None:
             if discard_capture:
-                _forget(target, "capture.json")
+                _forget_readings(target)
             if register:
                 _write_registry(target, config)
 
@@ -250,7 +257,7 @@ def _install() -> list[str]:
         if old is not None and os.path.realpath(old) != os.path.realpath(target):
             try:
                 if _read_registry(old) == config:
-                    _forget(old, "capture.json")
+                    _forget_readings(old)
                     _forget(old, "install.json")
             except OSError, CorruptRegistry:
                 pass
@@ -296,7 +303,7 @@ def _uninstall() -> tuple[list[str], bool]:
             warnings.append("o install.json do METREO está ilegível e foi mantido")
         else:
             if registered == config:
-                _forget(state, "capture.json")
+                _forget_readings(state)
                 _forget(state, "install.json")
                 changed = True
                 if removed is None:
@@ -395,6 +402,23 @@ def _capture(data: bytes, config: str, state: Path, started_at: datetime) -> Non
         updated = claude_code.apply_capture(capture, data, config, started_at, datetime.now(UTC))
         if updated is not None:
             files.write_atomic(path, claude_code.dump_state(updated))
+            _update_snapshot(directory, updated, deadline)
+
+
+def _update_snapshot(directory: Path, capture: claude_code.CaptureState, deadline: float) -> None:
+    """Combina a captura com o snapshot anterior. Chame já com `capture.lock` (nessa ordem).
+
+    Um snapshot corrompido levanta antes de qualquer gravação e fica intacto.
+    """
+    path = directory / "snapshot.json"
+    with files.locked(directory / "snapshot.lock", deadline):
+        previous = load_snapshot_strict(path, Harness.CLAUDE_CODE)
+        now = datetime.now(UTC)
+        generation = 0 if previous is None else previous.generation
+        result = claude_code.build_result(capture, True, now, generation)
+        merged = merge_snapshot(previous, result, now)
+        if merged is not previous:
+            save_snapshot(path, merged)
 
 
 def collect(now: datetime | None = None, generation: int = 0) -> CollectionResult:

@@ -201,6 +201,7 @@ def test_reinstall_rewrites_new_paths_and_keeps_previous(sandbox, monkeypatch) -
     sandbox.write_settings(status_line())
     sandbox.install()
     sandbox.capture.write_text("{}")
+    sandbox.snapshot.write_text("{}")
     old = sandbox.state
     monkeypatch.setenv("XDG_STATE_HOME", str(sandbox.root / "outro"))
     sandbox.xdg = sandbox.root / "outro"
@@ -211,12 +212,14 @@ def test_reinstall_rewrites_new_paths_and_keeps_previous(sandbox, monkeypatch) -
     assert sandbox.registry.exists()
     assert not (old / "claude_code" / "install.json").exists()
     assert not (old / "claude_code" / "capture.json").exists()
+    assert not (old / "claude_code" / "snapshot.json").exists()
 
 
 def test_reinstall_after_state_move_preserves_data(sandbox, monkeypatch) -> None:
     sandbox.write_settings(status_line())
     sandbox.install()
     sandbox.capture.write_text('{"saved": true}')
+    sandbox.snapshot.write_text('{"saved": true}')
     registry = sandbox.registry.read_bytes()
     old = sandbox.state
     new_xdg = sandbox.root / "novo"
@@ -233,6 +236,7 @@ def test_reinstall_after_state_move_preserves_data(sandbox, monkeypatch) -> None
     assert parsed(sandbox.command()).previous == PREVIOUS
     assert sandbox.registry.read_bytes() == registry
     assert sandbox.capture.read_text() == '{"saved": true}'
+    assert sandbox.snapshot.read_text() == '{"saved": true}'
 
 
 def test_install_refuses_strange_command(sandbox) -> None:
@@ -356,12 +360,14 @@ def test_second_uninstall_cleans_leftovers_and_warns(sandbox) -> None:
     sandbox.write_settings(status_line())
     sandbox.install()
     sandbox.capture.write_text("{}")
+    sandbox.snapshot.write_text("{}")
     sandbox.write_settings(status_line("echo trocado-por-fora"))
     errors = sandbox.uninstall()
     assert "encadeado" in errors
     assert sandbox.output == UNINSTALLED + errors
     assert not sandbox.registry.exists()
     assert not sandbox.capture.exists()
+    assert not sandbox.snapshot.exists()
     assert sandbox.command() == "echo trocado-por-fora"
 
 
@@ -511,6 +517,7 @@ def test_second_profile_needs_the_first_released(sandbox, other_command) -> None
     sandbox.install()
     first_settings = sandbox.settings_path
     sandbox.capture.write_text("{}")
+    sandbox.snapshot.write_text("{}")
     if other_command is False:
         first_settings.write_text("{}")
     elif other_command == "strange":
@@ -522,9 +529,11 @@ def test_second_profile_needs_the_first_released(sandbox, other_command) -> None
         sandbox.install()
         assert json.loads(sandbox.registry.read_text())["config_dir"] == str(second)
         assert not sandbox.capture.exists()
+        assert not sandbox.snapshot.exists()
     else:
         assert_refused(sandbox)
         assert sandbox.capture.exists()
+        assert sandbox.snapshot.exists()
 
 
 def test_profile_without_settings_file_is_released(sandbox) -> None:
@@ -536,10 +545,12 @@ def test_profile_without_settings_file_is_released(sandbox) -> None:
 
 def test_uninstall_only_removes_own_registry(sandbox) -> None:
     sandbox.install()
+    sandbox.snapshot.write_text("{}")
     registry = sandbox.registry.read_bytes()
     sandbox.switch_profile("segundo")
     assert sandbox.uninstall() == ""
     assert sandbox.registry.read_bytes() == registry
+    assert sandbox.snapshot.exists()
 
 
 def test_copied_profile_in_the_same_state_is_refused(sandbox) -> None:

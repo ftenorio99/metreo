@@ -37,6 +37,10 @@ class Sandbox:
     def capture(self) -> Path:
         return self.state / "claude_code" / "capture.json"
 
+    @property
+    def snapshot(self) -> Path:
+        return self.state / "claude_code" / "snapshot.json"
+
     def write_settings(self, content: object) -> None:
         self.settings_path.write_text(json.dumps(content), encoding="utf-8")
 
