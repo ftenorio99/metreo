@@ -135,6 +135,40 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 **O que nunca é exposto:** a chave não vai para arquivos do METREO, `argv`, stdout, stderr, snapshot nem para o ambiente de subprocessos. Os subprocessos são o `secret-tool` e a sonda (um processo Python do próprio METREO, que só verifica se o item existe no cofre e não lê nem recebe a chave). Os dois recebem só `PATH`, `HOME`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `LANG` e `LC_ALL`, e a chave vai só para o `secret-tool`, pelo stdin, no `key set`.
 
+## Saúde pública dos provedores
+
+`metreo health collect` consulta as páginas de status oficiais dos provedores, sem API key nem tokens, e grava o resultado no estado local. É a saúde do **provedor**: não se confunde com a falha de um coletor nem com o bloqueio por franquia, e nenhum snapshot de franquia é lido ou alterado. Por enquanto nada exibe esse estado nem o coleta sozinho (`status` e a TUI não fazem a consulta).
+
+```bash
+uv run metreo health collect                       # todos os provedores com fonte, em paralelo
+uv run metreo health collect --provider openai     # anthropic, openai, opencode ou google
+uv run metreo health collect --force               # ignora o intervalo de 120 s
+```
+
+| Provedor | Harness | Fonte | Componentes considerados |
+|---|---|---|---|
+| `anthropic` | Claude Code | `https://status.claude.com/api/v2/summary.json` e `incidents.json` | Claude Code, Claude API |
+| `openai` | Codex CLI | `https://status.openai.com/api/v2/summary.json` e `incidents.json` | CLI, Codex API |
+| `opencode` | OpenCode Go | `https://status.opencode.ai/api/status` | `go`, `inference` |
+| `google` | Antigravity | **sem fonte** | nenhum |
+
+O Antigravity fica sem fonte porque não há página oficial de status do produto individual: ele aparece como `no_source`, com estado `unknown`, sem requisição.
+
+**Estado:** `operational`, `maintenance`, `degraded`, `partial_outage`, `major_outage` ou `unknown`, calculado só pelos componentes da tabela. Um valor desconhecido da fonte vira `unknown`, nunca `operational`, assim como uma página do OpenCode parada há 3 minutos ou mais. Uma leitura com mais de 15 minutos também vale como `unknown`. Ficam guardados os incidentes abertos e os resolvidos há até 24 h (no máximo 50), sem o corpo das atualizações. Um incidente de alcance `provider` é um em que a fonte não diz quais componentes foram afetados.
+
+**Rede:** só `GET` por HTTPS, sem credenciais, sem seguir redirecionamentos, com respostas de até 1 MiB, 5 s por operação de rede e 10 s por requisição. A resolução de DNS do sistema pode passar desses prazos. As variáveis de proxy do ambiente são respeitadas. A consulta revela ao provedor o seu IP e a versão do METREO.
+
+**O que é gravado:** `$XDG_STATE_HOME/metreo/provider_health/<provedor>/health.json` (sem a variável, `~/.local/state/metreo/...`). Uma falha registra o motivo e preserva o estado e os incidentes da última leitura válida.
+
+**Códigos de saída:**
+
+| Código | Situação |
+|---|---|
+| 0 | nenhum provedor falhou (inclui `no_source`, consulta pulada pelo intervalo depois de sucesso e coleta já em andamento) |
+| 1 | algum provedor falhou, consulta pulada depois de uma falha, `health.json` corrompido (preservado) ou estado do METREO inacessível |
+| 2 | erro de uso |
+| 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
+
 ## Consulta do estado
 
 `metreo status` mostra a franquia já gravada dos quatro harnesses (Claude Code, Codex CLI, Antigravity e OpenCode Go, sempre nessa ordem). Ele só lê: não coleta, não acessa a rede e não grava nada.
@@ -227,6 +261,10 @@ quando `XDG_STATE_HOME` não é absoluto. Um histórico ou arquivo de deduplica�
 é preservado e sua operação retorna erro. Para reiniciar o domínio, mova o arquivo
 danificado para fora desse diretório. O conteúdo anterior não é recuperado automaticamente.
 
+Se um `provider_health/<provedor>/health.json` estiver corrompido ou for de outra versão, a
+coleta daquele provedor falha sem consultar a rede. Mova o arquivo para fora do diretório e
+rode `metreo health collect` de novo; os outros provedores não são afetados.
+
 Se um `snapshot.json` estiver corrompido, pare todos os coletores e aguarde o término de
 coletas em andamento antes de mover o arquivo danificado. A geração anterior não pode ser
 reconstituída pelo histórico. Depois disso, o harness pode iniciar um estado novo. Guarde
@@ -252,6 +290,7 @@ src/metreo/
 │   ├── drift.py             # Detecção de schema drift
 │   ├── merge.py             # Fusão de coletas com a última leitura
 │   ├── presentation.py      # Textos e formatação comuns ao `status` e à TUI
+│   ├── provider_health.py   # Saúde pública dos provedores
 │   ├── serialization.py     # Forma serializada do snapshot
 │   ├── snapshot.py          # Contrato de snapshot
 │   ├── staleness.py         # Atualidade das leituras
@@ -262,13 +301,16 @@ src/metreo/
 │   ├── claude_settings.py   # Instalação na statusLine do Claude Code
 │   ├── codex_app_server.py  # Cliente do `codex app-server`
 │   ├── codex_cli.py         # Coletor do Codex CLI
+│   ├── http_json.py         # `GET` de JSON com limites de rede
 │   ├── opencode_go.py       # Coletor do OpenCode Go
+│   ├── provider_status.py   # Páginas de status dos provedores
 │   └── secret_store.py      # Reexport do adaptador do Secret Service
 ├── storage/                 # Camada de persistência e coordenação local
 │   ├── dedup.py             # Deduplicação
 │   ├── files.py             # Diretório de estado, travas e escrita atômica
 │   ├── history.py           # Histórico
 │   ├── history_key.py       # Chave do histórico
+│   ├── provider_health.py   # Cache da saúde dos provedores
 │   ├── records.py           # Arquivos JSON versionados
 │   ├── secret_store.py      # Reexport do adaptador do Secret Service
 │   └── snapshots.py         # Leitura e gravação de snapshots
@@ -281,6 +323,7 @@ src/metreo/
     │   ├── antigravity.py   # `antigravity collect`
     │   ├── claude.py        # `claude install` e `uninstall`
     │   ├── codex.py         # `codex collect`
+    │   ├── health.py        # `health collect`
     │   ├── opencode_go.py   # `opencode-go collect` e `key`
     │   └── status.py        # `status`
     ├── tui/                 # Painel no terminal (`metreo tui`)

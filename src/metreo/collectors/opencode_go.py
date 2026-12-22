@@ -10,18 +10,12 @@ Rotas candidatas, sem implementação: `https://opencode.ai/zen/go/v1/usage` e
 escopo). Uma rota nova entra em `ROUTES` com a conversão dela, num ponto só.
 """
 
-import http.client
-import json
-import ssl
 import time
-import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from urllib.error import HTTPError, URLError
 
-from metreo import __version__
 from metreo.core.drift import DriftFinding, Field, Obj, Scalar, check_shape
 from metreo.core.merge import CollectionResult
 from metreo.core.snapshot import (
@@ -39,16 +33,14 @@ from metreo.core.snapshot import (
     WindowKind,
 )
 
-from . import secret_store
+from . import http_json, secret_store
 
 ENV_VAR = "METREO_OPENCODE_GO_API_KEY"
 ATTRIBUTES = ("application", "metreo", "provider", "opencode-go")
 LABEL = "METREO — OpenCode Go"
 MAX_KEY_LENGTH = 4096
-MAX_BODY_BYTES = 1_048_576
 SOCKET_TIMEOUT = 10.0
 TOTAL_TIMEOUT = 30.0
-_CHUNK = 65_536
 
 
 # --- Chave -------------------------------------------------------------------------------
@@ -297,17 +289,6 @@ class OpenCodeGoFailure(Exception):
         self.rejected = rejected
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Nunca segue um 3xx: devolver `None` faz o `urllib` levantar o `HTTPError` dele."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
-
-
 def fetch_usage(
     key: str,
     route: Route,
@@ -315,87 +296,26 @@ def fetch_usage(
     socket_timeout: float = SOCKET_TIMEOUT,
     total_timeout: float = TOTAL_TIMEOUT,
     monotonic: Callable[[], float] = time.monotonic,
-    now: Callable[[], datetime] = _utcnow,
+    now: Callable[[], datetime] = http_json.utcnow,
 ) -> UsageRead:
     """Faz o `GET` da rota e devolve o corpo como JSON e o instante da resposta."""
     if route.auth != "bearer":
         raise OpenCodeGoFailure(FailureReason.INTERNAL_ERROR)
-    start = monotonic()
-    opener = urllib.request.build_opener(
-        _NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context())
-    )
-    request = urllib.request.Request(
-        route.url,
-        method="GET",
-        headers={"Accept": "application/json", "User-Agent": f"metreo/{__version__}"},
-    )
-    # Fora de `request.headers`: o `urllib` não o copia num redirecionamento.
-    request.add_unredirected_header("Authorization", f"Bearer {key}")
-
-    failure: FailureReason | None = None
-    rejected = False
+    failure: OpenCodeGoFailure | None = None
     try:
-        response = opener.open(request, timeout=socket_timeout)
-    except HTTPError as error:
-        rejected = error.code in (401, 403)
-        failure = FailureReason.AUTH_ERROR if rejected else FailureReason.HTTP_ERROR
-        error.close()
-    except TimeoutError:
-        failure = FailureReason.TIMEOUT
-    except URLError as error:
-        timed_out = isinstance(error.reason, TimeoutError)
-        failure = FailureReason.TIMEOUT if timed_out else FailureReason.NETWORK_ERROR
-    except http.client.HTTPException, OSError, ValueError:
-        failure = FailureReason.NETWORK_ERROR
-    # Fora dos `except`: nenhuma exceção da biblioteca segue encadeada à falha.
+        body, received_at = http_json.get_json(
+            route.url,
+            bearer=key,
+            socket_timeout=socket_timeout,
+            total_timeout=total_timeout,
+            monotonic=monotonic,
+            now=now,
+        )
+    except http_json.HttpJsonFailure as error:
+        rejected = error.status in (401, 403)
+        reason = FailureReason.AUTH_ERROR if rejected else error.reason
+        failure = OpenCodeGoFailure(reason, rejected)
+    # Fora do `except`: nenhuma exceção segue encadeada à falha.
     if failure is not None:
-        raise OpenCodeGoFailure(failure, rejected)
-
-    received_at = now()
-    with response:
-        if response.status != 200:
-            raise OpenCodeGoFailure(FailureReason.HTTP_ERROR)
-        data = _read_body(response, start, total_timeout, monotonic)
-    return UsageRead(_parse(data), received_at)
-
-
-def _read_body(
-    response: http.client.HTTPResponse,
-    start: float,
-    total_timeout: float,
-    monotonic: Callable[[], float],
-) -> bytes:
-    chunks: list[bytes] = []
-    size = 0
-    failure: FailureReason | None = None
-    while failure is None:
-        if monotonic() - start >= total_timeout:
-            failure = FailureReason.TIMEOUT
-            break
-        try:
-            chunk = response.read1(_CHUNK)
-        except TimeoutError:
-            failure = FailureReason.TIMEOUT
-            break
-        except http.client.HTTPException, OSError, ValueError:
-            failure = FailureReason.NETWORK_ERROR
-            break
-        if not chunk:
-            return b"".join(chunks)
-        size += len(chunk)
-        if size > MAX_BODY_BYTES:
-            failure = FailureReason.INVALID_RESPONSE
-            break
-        chunks.append(chunk)
-    raise OpenCodeGoFailure(failure)
-
-
-def _parse(data: bytes) -> dict:
-    body: object = None
-    try:
-        body = json.loads(data.decode("utf-8"))
-    except ValueError, RecursionError:
-        pass
-    if not isinstance(body, dict):
-        raise OpenCodeGoFailure(FailureReason.INVALID_RESPONSE)
-    return body
+        raise failure
+    return UsageRead(body, received_at)
