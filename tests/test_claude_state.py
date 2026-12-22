@@ -1,5 +1,7 @@
 """Estado em disco da captura: privacidade, permissões e concorrência (SPEC-5, CA14 e CA15)."""
 
+import fcntl
+import io
 import json
 import os
 import stat
@@ -11,8 +13,11 @@ from datetime import UTC, datetime
 import pytest
 
 from metreo.collectors import claude_code
+from metreo.core.snapshot import Availability, CollectorStatus, FailureReason, Harness
 from metreo.interfaces.cli import claude
+from metreo.interfaces.cli.main import main
 from metreo.storage import files
+from metreo.storage.snapshots import load_snapshot_strict
 
 SECRET = "sk9Q7secretTOKEN123"
 
@@ -73,7 +78,14 @@ def test_private_permissions_with_open_umask(sandbox) -> None:
     for path in (sandbox.xdg, sandbox.state, directory):
         assert stat.S_IMODE(path.stat().st_mode) == 0o700, path
     names = {path.name for path in directory.iterdir()}
-    assert names == {"capture.json", "install.json", "install.lock", "capture.lock"}
+    assert names == {
+        "capture.json",
+        "snapshot.json",
+        "install.json",
+        "install.lock",
+        "capture.lock",
+        "snapshot.lock",
+    }
     for path in directory.iterdir():
         assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
 
@@ -170,3 +182,75 @@ def test_concurrent_captures_do_not_lose_windows(sandbox, monkeypatch) -> None:
             "seven_day": duration,
         }
     assert claude.CAPTURE_LOCK_SECONDS == 0.2
+
+
+def stored_snapshot(sandbox):
+    return load_snapshot_strict(sandbox.snapshot, Harness.CLAUDE_CODE)
+
+
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [
+        (b"nada", FailureReason.INVALID_RESPONSE),
+        (
+            b'{"session_id":"a","cost":{"total_api_duration_ms":3},"rate_limits":{"x":1}}',
+            FailureReason.SCHEMA_DRIFT,
+        ),
+    ],
+)
+def test_capture_updates_the_snapshot_shown_by_status(sandbox, data, reason) -> None:
+    sandbox.install()
+    for duration in (1, 2):
+        capture(sandbox, payload("a", duration))
+    good = stored_snapshot(sandbox)
+    assert good.status is CollectorStatus.OK
+    assert good.metrics[0].remaining_percent == 90
+    assert main(["status", "--statusline"]) == 0
+    assert sandbox.capsys.readouterr().out.startswith("Claude 90% 5h (")
+
+    capture(sandbox, data)
+    failed = stored_snapshot(sandbox)
+    assert (failed.status, failed.failure_reason) == (CollectorStatus.FAILED, reason)
+    assert [(m.remaining_percent, m.observed_at, m.availability) for m in failed.metrics] == [
+        (90, good.metrics[0].observed_at, Availability.UNAVAILABLE)
+    ]
+
+
+@pytest.mark.parametrize("problem", ["trava", "corrompido", "gravacao"])
+def test_snapshot_problem_does_not_lose_the_capture(sandbox, monkeypatch, problem) -> None:
+    sandbox.install()
+    capture(sandbox, payload("a", 1))
+    if problem == "corrompido":
+        sandbox.snapshot.write_bytes(b"{")
+    before = sandbox.snapshot.read_bytes()
+    descriptor = os.open(sandbox.snapshot.parent / "snapshot.lock", os.O_RDWR)
+    deadlines = []
+    real_locked = files.locked
+
+    def locked(path, deadline):
+        deadlines.append(deadline)
+        return real_locked(path, deadline)
+
+    def fail(path, snapshot):
+        raise OSError(28, "disco cheio")
+
+    monkeypatch.setattr(files, "locked", locked)
+    if problem == "trava":
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    if problem == "gravacao":
+        monkeypatch.setattr(claude, "save_snapshot", fail)
+    stdin = io.TextIOWrapper(io.BytesIO(payload("a", 2)))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    sandbox.capsys.readouterr()
+    try:
+        assert claude.statusline(str(sandbox.config), str(sandbox.state)) == 0
+    finally:
+        os.close(descriptor)
+
+    assert sandbox.capsys.readouterr() == ("", "")
+    state = claude_code.parse_state(sandbox.capture.read_bytes())
+    assert state.windows["five_hour"].used_percentage == 10
+    assert sandbox.snapshot.read_bytes() == before
+    # As duas travas dividem o mesmo prazo.
+    assert len(deadlines) == 2
+    assert deadlines[0] == deadlines[1]
