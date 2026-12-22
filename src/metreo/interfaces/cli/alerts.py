@@ -98,6 +98,8 @@ def _evaluate() -> None:
 def pace(deficit: str | None, off: bool) -> int:
     try:
         return _pace(deficit, off)
+    except KeyboardInterrupt:  # antes da avaliação, como na espera da trava
+        return 130
     except Exception:
         _say(_INTERNAL_ERROR)
         return 1

@@ -189,7 +189,7 @@ def test_signal_during_the_evaluation_ends_without_leftovers(state, tmp_path, si
 
 
 def test_queries_do_not_evaluate(state, monkeypatch, capsys, tmp_path):
-    """CA4: `status`, `claude statusline` e `alerts` não avaliam."""
+    """CA4: `status`, `claude statusline` e `alerts` não avaliam; a TUI, em test_tui_alerts."""
     seed(state)
     called = []
     monkeypatch.setattr(alerts, "refresh", lambda *args: called.append(None))
@@ -567,3 +567,13 @@ def test_missing_reset_shows_the_alert_again(state, capsys):
     (alert,) = document(capsys)["active"]
     assert (alert["kind"], alert["current"], alert["resets_at"]) == ("quota_critical", True, None)
     assert "franquia crítica · Codex CLI · janela 5h\n" in run(capsys, "alerts")[1]
+
+
+def test_interrupted_pace_ends_with_130_and_no_traceback(monkeypatch, capsys):
+    """CA10: `Ctrl+C` na gravação do limiar, antes de a avaliação tratar os sinais."""
+
+    def interrupted(threshold):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(alert_settings, "save", interrupted)
+    assert run(capsys, "alerts", "pace", "--deficit", "10") == (130, "", "")
