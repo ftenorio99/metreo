@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 import unicodedata
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -261,7 +261,8 @@ def _install() -> list[str]:
     return warnings
 
 
-def _uninstall() -> list[str]:
+def _uninstall() -> tuple[list[str], bool]:
+    """Devolve os avisos e se removeu o comando ou apagou o registro deste perfil."""
     config = config_dir()
     current_state = files.state_dir()
     exists = os.path.isdir(config)
@@ -272,6 +273,7 @@ def _uninstall() -> list[str]:
     required = state if before is None else None
     with _locks(config if exists else None, [state], required):
         removed = None
+        changed = False
         if exists:
             settings = _SettingsFile(config)
             removed = settings.installed()
@@ -281,6 +283,7 @@ def _uninstall() -> list[str]:
             settings.remove_leftovers()
             if planned is not None:
                 settings.write(planned)
+                changed = True
 
         if removed is not None and os.path.realpath(removed.config_dir) != config:
             warnings.append(
@@ -295,39 +298,71 @@ def _uninstall() -> list[str]:
             if registered == config:
                 _forget(state, "capture.json")
                 _forget(state, "install.json")
+                changed = True
                 if removed is None:
                     warnings.append(
                         "o comando atual da statusline não é do METREO; ele pode estar "
                         "encadeado em outro lugar (um wrapper, por exemplo), sem gravar nada"
                     )
-    return warnings
+    return warnings, changed
 
 
-def _run(action, done: str) -> int:
-    # Nenhuma mensagem inclui o texto da exceção inesperada: ele pode citar o settings.json.
+def _run(action: Callable[[], tuple[list[str], str]]) -> int:
+    """Roda a ação, que devolve os avisos e a frase final, e traduz o que ela levantar."""
+    # Nenhuma mensagem inclui o texto da exceção: ele pode citar o settings.json.
     try:
-        warnings = action()
+        warnings, done = action()
     except Refusal as refusal:
-        print(f"metreo: {refusal}", file=sys.stderr)
-        return 1
+        return _fail(str(refusal))
     except files.LockTimeout:
-        print("metreo: outra operação do METREO está em andamento", file=sys.stderr)
-        return 1
-    except Exception as error:
-        print(f"metreo: a operação falhou ({type(error).__name__})", file=sys.stderr)
-        return 1
+        return _fail("outra operação do METREO está em andamento")
+    except PermissionError:
+        return _fail(
+            "sem permissão para acessar a configuração do Claude Code ou o estado do METREO; "
+            "confira as permissões e tente de novo"
+        )
+    except FileNotFoundError:
+        return _fail(
+            "um arquivo ou diretório necessário não existe; "
+            "confira se o settings.json é um link simbólico quebrado"
+        )
+    except IsADirectoryError:
+        return _fail(
+            "há um diretório no lugar do settings.json ou de um arquivo de estado do METREO; "
+            "corrija-o e tente de novo"
+        )
+    except OSError:
+        return _fail(
+            "erro do sistema de arquivos; confira o espaço em disco e o acesso à configuração "
+            "do Claude Code e ao estado do METREO"
+        )
+    except Exception:
+        return _fail("erro interno do METREO")
     for warning in warnings:
         print(f"metreo: aviso: {warning}", file=sys.stderr)
     print(done)
     return 0
 
 
+def _fail(message: str) -> int:
+    print(f"metreo: {message}", file=sys.stderr)
+    return 1
+
+
 def install() -> int:
-    return _run(_install, "Captura da statusline do Claude Code instalada.")
+    return _run(lambda: (_install(), "Captura da statusline do Claude Code instalada."))
 
 
 def uninstall() -> int:
-    return _run(_uninstall, "Captura da statusline do Claude Code desinstalada.")
+    def action() -> tuple[list[str], str]:
+        warnings, changed = _uninstall()
+        if changed:
+            return warnings, "Captura da statusline do Claude Code desinstalada."
+        return warnings, (
+            "Não havia captura da statusline do Claude Code para desinstalar neste perfil."
+        )
+
+    return _run(action)
 
 
 def statusline(config: str, state: str) -> int:
