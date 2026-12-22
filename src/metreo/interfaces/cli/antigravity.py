@@ -196,8 +196,22 @@ def _locked(
         return 1
 
     if not force and previous is not None and previous.last_attempt_at is not None:
-        interval = INTERVAL_AFTER_FAILURE if previous.status is CollectorStatus.FAILED else INTERVAL
+        failed = previous.status is CollectorStatus.FAILED
+        interval = INTERVAL_AFTER_FAILURE if failed else INTERVAL
         if timedelta(0) <= now() - previous.last_attempt_at < interval:
+            # Só o pulo depois de sucesso é silencioso: falha e ausência não podem parecer êxito.
+            if failed:
+                _say(
+                    "antigravity: coleta pulada: a última tentativa falhou "
+                    f"({previous.failure_reason.value}); use --force para tentar de novo"
+                )
+                return 1
+            if previous.status is CollectorStatus.ABSENT:
+                _say(
+                    "antigravity: coleta pulada: o harness não foi encontrado na última "
+                    "tentativa; use --force para tentar de novo"
+                )
+                return 1
             return 0
     generation = previous.generation if previous is not None else 0
     attempted_at = now()

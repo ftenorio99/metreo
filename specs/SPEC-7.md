@@ -30,7 +30,7 @@ O item 21 do fatiamento de M1 (`docs/prd.md`) adiciona o coletor de franquias do
 
 - Diretório: `files.state_dir() / "antigravity"` (`$XDG_STATE_HOME/metreo/antigravity`, ou `~/.local/state/metreo/antigravity`). Diretório `0o700`; arquivos `0o600`.
 - A trava `collect.lock` é não bloqueante e impede chamadas simultâneas. Ocupada, a execução sai com 0 sem consultar nem gravar.
-- Sob `snapshot.lock` com espera máxima de 5 s, carrega o snapshot e solta a trava antes de iniciar o subprocesso. Depois de `ok`, `waiting` ou `absent`, sem `--force`, pula nova consulta se a tentativa anterior tiver menos de 30 s. Depois de `failed`, usa 120 s. A diferença zero pula; exatamente 30/120 s coleta; horário anterior no futuro não pula. `--force` ignora apenas o intervalo, nunca a trava de coleta. Não há configuração para desabilitar harnesses nesta issue; `disabled` fica fora do escopo, como nas SPEC-6 e SPEC-8.
+- Sob `snapshot.lock` com espera máxima de 5 s, carrega o snapshot e solta a trava antes de iniciar o subprocesso. Depois de `ok`, `waiting` ou `absent`, sem `--force`, pula nova consulta se a tentativa anterior tiver menos de 30 s. Depois de `failed`, usa 120 s. A diferença zero pula; exatamente 30/120 s coleta; horário anterior no futuro não pula. `--force` ignora apenas o intervalo, nunca a trava de coleta. Não há configuração para desabilitar harnesses nesta issue; `disabled` fica fora do escopo, como nas SPEC-6 e SPEC-8. O pulo depois de `ok` ou `waiting` sai com 0 e sem saída; depois de `failed` ou `absent`, sai com 1 e uma linha fixa em stderr (tabela de situações). Um `--agy` válido na chamada não fura o intervalo.
 - Na gravação, remove temporários antigos, relê sob `snapshot.lock`, aplica `merge_snapshot` e grava atomicamente. `attempted_at` é o início da consulta; `generation` é a lida antes dela (ou 0 sem snapshot). Não mantém trava durante o subprocesso.
 - Erro de sistema operacional ao criar, ler ou gravar estado sai com 1 e mensagem fixa. Snapshot inválido, de versão desconhecida ou de outro harness é tratado como ausente, conforme o carregador da SPEC-4.
 
@@ -65,7 +65,10 @@ A entrada é um objeto JSON UTF-8. O schema declara: `status` como texto; `comma
 | Nenhum bucket na resposta válida | `waiting`; sai 0 |
 | Resposta válida com métricas | `ok`; sai 0 |
 | Falha ao acessar o diretório de estado ou as travas | sai 1 com mensagem fixa, sem traceback |
-| Trava de coleta ocupada ou coleta pulada pelo intervalo | sai 0 sem consultar nem mudar o snapshot |
+| Trava de coleta ocupada | sai 0 sem consultar nem mudar o snapshot |
+| Coleta pulada pelo intervalo depois de `ok` ou `waiting` | sai 0, sem saída, sem consultar nem mudar o snapshot |
+| Coleta pulada pelo intervalo depois de `failed` | sai 1 sem consultar nem mudar o snapshot: `antigravity: coleta pulada: a última tentativa falhou (<motivo>); use --force para tentar de novo` (`<motivo>` é o `failure_reason` do snapshot) |
+| Coleta pulada pelo intervalo depois de `absent` | sai 1 sem consultar nem mudar o snapshot: `antigravity: coleta pulada: o harness não foi encontrado na última tentativa; use --force para tentar de novo` |
 | `SIGTERM`, `SIGINT` ou `SIGHUP` durante consulta | sai 143, 130 ou 129, sem gravar; mensagem fixa `antigravity: coleta interrompida` |
 
 `DEFAULT_POLICIES[Harness.ANTIGRAVITY]` fica com idade máxima de 180 s, medida de `observed_at`; idade 180 s ainda é atual e acima disso é antiga. A obsolescência não substitui o estado de falha, que já marca imediatamente a última leitura como indisponível.
