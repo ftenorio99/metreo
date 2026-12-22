@@ -1,5 +1,6 @@
 """Entrada da TUI: `python -m metreo.interfaces.tui`, chamada por `metreo tui`."""
 
+import os
 import sys
 
 _NO_TERMINAL = "metreo: a TUI precisa de um terminal interativo"
@@ -31,5 +32,16 @@ def main() -> int:
     return code
 
 
+def run() -> None:
+    code = main()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        # Terminal fechado (`SIGHUP`): a descarga final do interpretador trocaria o código por 120.
+        os._exit(code)
+    sys.exit(code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    run()

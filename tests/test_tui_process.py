@@ -190,6 +190,18 @@ def test_ctrl_c_and_signals_end_the_collections(environment, terminal, action, e
     assert_cleaned_up(terminal, environment, pids)
 
 
+def test_closed_terminal_still_ends_with_the_hangup_code(environment, terminal) -> None:
+    """CA16: com o terminal já fechado, o código continua 129 e as coletas terminam."""
+    pids = codex_pids(terminal, environment)
+    terminal.wait_until(lambda: "coletando…" in terminal.text())
+    os.close(terminal.master)
+    terminal.master = os.open(os.devnull, os.O_RDONLY)  # o `close` da fixture fecha este
+    terminal.process.send_signal(signal.SIGHUP)
+
+    assert terminal.process.wait(15) == 129
+    assert not any(alive(pid) for pid in pids)
+
+
 @pytest.mark.parametrize("piped", ["stdin", "stdout", "stderr"])
 def test_requires_an_interactive_terminal(environment, piped) -> None:
     """CA2: sai com 1 sem iniciar coleta."""
