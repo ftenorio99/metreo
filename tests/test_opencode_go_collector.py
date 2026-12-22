@@ -291,6 +291,7 @@ def test_ca5_empty_variable_consults_the_store():
     ("lookup", "problem"),
     [
         (lookup_raising(secret_store.SecretStoreUnavailable), KeyProblem.STORE_UNAVAILABLE),
+        (lookup_raising(secret_store.SecretStoreError), KeyProblem.STORE_UNAVAILABLE),
         (lookup_raising(secret_store.SecretTooLarge), KeyProblem.INVALID),
         (lookup_returning(None), KeyProblem.MISSING),
         (lookup_returning("com espaço"), KeyProblem.INVALID),

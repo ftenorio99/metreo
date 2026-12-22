@@ -1,5 +1,6 @@
 """Cofre de segredos pelo `secret-tool` (SPEC-8, CA5 e CA6)."""
 
+import sys
 import time
 
 import pytest
@@ -37,10 +38,73 @@ def test_ca5_lookup_strips_one_trailing_newline(tool):
     assert secret_store.lookup(ATTRS, environ=environ(tool)) == "abc"
 
 
-@pytest.mark.parametrize(("stdout", "code"), [(b"", 0), (b"\n", 0), (b"abc", 1), (b"", 1)])
-def test_ca5_lookup_missing(tool, stdout, code):
+def probe_answering(monkeypatch, answer: bool | type[Exception]) -> list:
+    """Sonda substituída: responde `answer` ou o levanta, e registra as chamadas."""
+    calls: list = []
+
+    def probe(attributes, environ):
+        calls.append(tuple(attributes))
+        if isinstance(answer, bool):
+            return answer
+        raise answer("falso")
+
+    monkeypatch.setattr(secret_store, "_probe_absence", probe)
+    return calls
+
+
+@pytest.mark.parametrize(("stdout", "code"), [(b"", 0), (b"\n", 0), (b"", 1)])
+def test_ca5_lookup_missing(tool, monkeypatch, stdout, code):
+    probes = probe_answering(monkeypatch, True)
     tool.setup(stdout=stdout, code=code)
     assert secret_store.lookup(ATTRS, environ=environ(tool)) is None
+    assert len(probes) == (1 if code else 0)
+
+
+@pytest.mark.parametrize(
+    ("output", "answer"),
+    [
+        ({"code": 1, "stderr": SENTINEL.encode()}, True),
+        ({"code": 1, "stdout": SENTINEL.encode()}, True),
+        ({"code": 2}, True),
+        ({"code": 1}, False),
+        ({"code": 1}, secret_store.SecretStoreError),
+        ({"code": 1}, secret_store.SecretStoreUnavailable),
+        ({"stdout": b"abc", "stderr": b"a" * 65_537}, True),
+    ],
+    ids=["stderr", "stdout", "codigo-2", "presente", "sonda-falha", "sonda-prazo", "stderr-grande"],
+)
+def test_lookup_store_unavailable(tool, monkeypatch, output, answer):
+    probe_answering(monkeypatch, answer)
+    tool.setup(**output)
+    with pytest.raises(secret_store.SecretStoreError) as error:
+        secret_store.lookup(ATTRS, environ=environ(tool))
+    assert SENTINEL not in str(error.value)
+
+
+def test_lookup_uses_a_valid_value_despite_stderr(tool):
+    tool.setup(stdout=b"abc", stderr=b"aviso")
+    assert secret_store.lookup(ATTRS, environ=environ(tool)) == "abc"
+
+
+def test_probe_receives_neither_the_key_nor_other_variables(tool, tmp_path, monkeypatch):
+    directory = tmp_path / "probe"
+    directory.mkdir()
+    probe = SecretTool(directory).setup(stdout=b"absent\n")
+    monkeypatch.setattr(sys, "executable", str(probe.path))
+    env = environ(
+        tool,
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/nao-existe",
+        XDG_RUNTIME_DIR="/nao-existe",
+        LANG="C.UTF-8",
+        LC_ALL="C.UTF-8",
+        METREO_OPENCODE_GO_API_KEY=SENTINEL,
+        OUTRO_SEGREDO=SENTINEL,
+    )
+    assert secret_store.is_absent(ATTRS, environ=env) is True
+    (call,) = probe.calls()
+    assert call["argv"] == ["-P", "-m", "metreo.secret_store", "probe", *ATTRS]
+    assert set(call["env"]) == ALLOWED
+    assert SENTINEL not in "".join([*call["argv"], *call["env"].values()])
 
 
 def test_ca5_lookup_without_secret_tool_on_path(tool):

@@ -43,6 +43,8 @@ data = sys.stdin.buffer.read()
 time.sleep({sleep!r})
 with open({log!r}, "a") as log:
     log.write(json.dumps({{"stdin": data.decode("latin-1")}}) + "\\n")
+sys.stderr.buffer.write({stderr!r})
+sys.stderr.buffer.flush()
 sys.stdout.buffer.write({stdout!r})
 sys.stdout.buffer.flush()
 sys.exit({code!r})
@@ -57,10 +59,17 @@ class SecretTool:
         self.path = directory / "secret-tool"
         self.log = directory / "secret-tool.log"
 
-    def setup(self, *, stdout: bytes = b"", code: int = 0, sleep: float = 0.0) -> SecretTool:
+    def setup(
+        self, *, stdout: bytes = b"", stderr: bytes = b"", code: int = 0, sleep: float = 0.0
+    ) -> SecretTool:
         self.path.write_text(
             _SECRET_TOOL.format(
-                python=sys.executable, log=str(self.log), stdout=stdout, code=code, sleep=sleep
+                python=sys.executable,
+                log=str(self.log),
+                stdout=stdout,
+                stderr=stderr,
+                code=code,
+                sleep=sleep,
             ),
             encoding="utf-8",
         )
@@ -95,7 +104,8 @@ def process_gone(pid: int, timeout: float = 3.0) -> bool:
     while True:
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
-        except FileNotFoundError:
+        except FileNotFoundError, ProcessLookupError:
+            # O processo pode sumir antes da abertura (ENOENT) ou entre ela e a leitura (ESRCH).
             return True
         if stat.rsplit(")", 1)[1].split()[0] == "Z":
             return True

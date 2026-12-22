@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from metreo.collectors import opencode_go
+from metreo.collectors import opencode_go, secret_store
 from metreo.collectors.opencode_go import Route
 from metreo.interfaces.cli import opencode_go as cli
 from metreo.interfaces.cli.main import main
@@ -41,6 +41,14 @@ MISSING = (
 INVALID = AUTH + "a chave configurada é inválida\n"
 UNAVAILABLE = AUTH + "cofre de segredos indisponível; sem cofre, use METREO_OPENCODE_GO_API_KEY\n"
 REJECTED = AUTH + "a chave foi recusada pelo OpenCode Go\n"
+NO_STORE = (
+    "opencode-go: cofre de segredos indisponível; sem cofre, use METREO_OPENCODE_GO_API_KEY\n"
+)
+NOT_STORED = "opencode-go: não foi possível gravar no cofre de segredos\n"
+NOT_REMOVED = "opencode-go: não foi possível remover a chave do cofre de segredos\n"
+NO_KEY = "opencode-go: nenhuma chave do METREO no cofre\n"
+REMOVED = "opencode-go: chave removida do cofre de segredos\n"
+CANCELLED = "opencode-go: operação cancelada\n"
 
 
 @pytest.fixture(autouse=True)
@@ -66,9 +74,28 @@ class GoEnv:
         monkeypatch.setenv("XDG_STATE_HOME", str(self.xdg))
         # Só o `secret-tool` falso no PATH: nenhum teste chega ao cofre real.
         monkeypatch.setenv("PATH", str(self.bin))
-        for name in ("METREO_OPENCODE_GO_API_KEY", "OPENCODE_API_KEY", "DBUS_SESSION_BUS_ADDRESS"):
+        for name in (
+            "METREO_OPENCODE_GO_API_KEY",
+            "OPENCODE_API_KEY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "XDG_RUNTIME_DIR",
+        ):
             monkeypatch.delenv(name, raising=False)
         clear_proxies(monkeypatch)
+        # A sonda real nunca roda: sem resposta declarada pelo teste, ela falha.
+        self.probes: list[tuple[str, ...]] = []
+        self.probe(secret_store.SecretStoreError)
+
+    def probe(self, answer: bool | type[Exception]) -> None:
+        """A sonda responde `answer` (ausente ou não) ou o levanta."""
+
+        def fake(attributes, environ):
+            self.probes.append(tuple(attributes))
+            if isinstance(answer, bool):
+                return answer
+            raise answer("falso")
+
+        self.monkeypatch.setattr(secret_store, "_probe_absence", fake)
 
     @property
     def directory(self) -> Path:
@@ -152,25 +179,30 @@ def test_ca7_invalid_value_never_runs_secret_tool(env, stdin):
     assert env.tool.calls() == []
 
 
-@pytest.mark.parametrize("scenario", ["ausente", "codigo-1", "prazo"])
-def test_ca7_store_failures(env, scenario):
+@pytest.mark.parametrize(
+    ("scenario", "answer", "message"),
+    [
+        ("ausente", True, NO_STORE),
+        ("prazo", True, NO_STORE),
+        ("codigo-1", secret_store.SecretStoreError, NO_STORE),
+        ("codigo-1", secret_store.SecretStoreUnavailable, NO_STORE),
+        ("codigo-1", True, NOT_STORED),
+        ("codigo-1", False, NOT_STORED),
+    ],
+)
+def test_ca7_store_failures(env, scenario, answer, message):
+    env.probe(answer)
     if scenario == "codigo-1":
-        env.tool.setup(code=1)
+        env.tool.setup(code=1, stderr=SENTINEL.encode())
     elif scenario == "prazo":
         env.tool.setup(sleep=10)
-        env.monkeypatch.setattr(cli.secret_store, "WRITE_TIMEOUT", 0.5)
         original = cli.secret_store.store
 
         def short_store(*args, **kwargs):
             return original(*args, **kwargs, timeout=0.5)
 
         env.monkeypatch.setattr(cli.secret_store, "store", short_store)
-    code, out, err = env.run("key", "set", stdin=b"chave-abc")
-    assert (code, out, err) == (
-        1,
-        "",
-        "opencode-go: não foi possível gravar no cofre de segredos\n",
-    )
+    assert env.run("key", "set", stdin=SENTINEL.encode()) == (1, "", message)
 
 
 class Terminal(io.StringIO):
@@ -221,24 +253,48 @@ def no_http(monkeypatch):
 
 def test_ca8_key_clear(env):
     env.tool.setup()
-    assert env.run("key", "clear") == (0, "opencode-go: chave removida do cofre de segredos\n", "")
+    assert env.run("key", "clear") == (0, REMOVED, "")
     assert env.tool.calls()[0]["argv"][0] == "clear"
-    message = "opencode-go: não foi possível remover a chave do cofre de segredos\n"
+    assert env.probes == []
+    # Sem chave gravada, a segunda execução falha no `secret-tool`.
     env.tool.setup(code=1)
+    env.probe(True)
+    assert env.run("key", "clear") == (1, "", NO_KEY)
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (True, NO_KEY),
+        (False, NOT_REMOVED),
+        (secret_store.SecretStoreError, NO_STORE),
+        (secret_store.SecretStoreUnavailable, NO_STORE),
+    ],
+)
+def test_key_clear_failures(env, answer, message):
+    env.probe(answer)
+    env.tool.setup(code=1, stderr=SENTINEL.encode())
     assert env.run("key", "clear") == (1, "", message)
-    env.tool.setup(stdout=b"a" * 1_000_000)
-    assert env.run("key", "clear") == (1, "", message)
-    env.tool.remove()
-    assert env.run("key", "clear") == (1, "", message)
+
+
+@pytest.mark.parametrize("scenario", ["ausente", "prazo"])
+def test_key_clear_store_unreachable(env, scenario):
+    env.probe(True)
+    if scenario == "prazo":
+        env.tool.setup(sleep=10)
+        original = cli.secret_store.clear
+
+        def short_clear(*args, **kwargs):
+            return original(*args, **kwargs, timeout=0.5)
+
+        env.monkeypatch.setattr(cli.secret_store, "clear", short_clear)
+    assert env.run("key", "clear") == (1, "", NO_STORE)
 
 
 def test_ca7_store_output_above_limit(env):
+    env.probe(False)
     env.tool.setup(stdout=b"a" * 1_000_000)
-    assert env.run("key", "set", stdin=b"chave-abc") == (
-        1,
-        "",
-        "opencode-go: não foi possível gravar no cofre de segredos\n",
-    )
+    assert env.run("key", "set", stdin=b"chave-abc") == (1, "", NOT_STORED)
 
 
 def test_ca8_key_status(env, no_http):
@@ -249,18 +305,22 @@ def test_ca8_key_status(env, no_http):
     expected = "opencode-go: a chave configurada é inválida (variável)\n"
     assert env.run("key", "status") == (1, expected, "")
     env.monkeypatch.delenv("METREO_OPENCODE_GO_API_KEY")
+    assert env.tool.calls() == [] and env.probes == []
 
     env.stored_key("abc")
     assert env.run("key", "status") == (0, "opencode-go: chave no cofre de segredos\n", "")
     env.stored_key("com espaço")
     expected = "opencode-go: a chave configurada é inválida (cofre)\n"
     assert env.run("key", "status") == (1, expected, "")
+    env.probe(True)
     env.tool.setup(code=1)
     assert env.run("key", "status") == (1, "opencode-go: nenhuma chave configurada\n", "")
-    env.tool.remove()
     expected = (
         "opencode-go: cofre de segredos indisponível e METREO_OPENCODE_GO_API_KEY não definida\n"
     )
+    env.tool.setup(code=1, stderr=SENTINEL.encode())
+    assert env.run("key", "status") == (1, expected, "")
+    env.tool.remove()
     assert env.run("key", "status") == (1, expected, "")
 
 
@@ -293,11 +353,19 @@ def test_ca13_another_collection_in_progress(env):
 
 @pytest.mark.parametrize(
     ("scenario", "message"),
-    [("missing", MISSING), ("invalid", INVALID), ("unavailable", UNAVAILABLE)],
+    [
+        ("missing", MISSING),
+        ("invalid", INVALID),
+        ("unavailable", UNAVAILABLE),
+        ("store-error", UNAVAILABLE),
+    ],
 )
 def test_ca13_key_problems(env, scenario, message):
+    env.probe(True)
     if scenario == "missing":
         env.tool.setup(code=1)
+    elif scenario == "store-error":
+        env.tool.setup(code=1, stderr=SENTINEL.encode())
     elif scenario == "invalid":
         env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "com espaço")
     with FakeServer(json_responder()) as server:
@@ -305,6 +373,17 @@ def test_ca13_key_problems(env, scenario, message):
     assert server.requests == []
     snapshot = env.snapshot()
     assert (snapshot["status"], snapshot["failure_reason"]) == ("failed", "auth_error")
+    assert SENTINEL not in env.snapshot_path.read_text(encoding="utf-8")
+    if scenario == "invalid":
+        assert env.tool.calls() == [] and env.probes == []
+
+
+def test_collect_with_the_variable_never_consults_the_store(env):
+    env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "abc")
+    env.tool.setup()
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route) == (0, "", "")
+    assert env.tool.calls() == [] and env.probes == []
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -661,6 +740,59 @@ def test_ca18_signal_during_lookup_kills_secret_tool(env):
     assert err == b"opencode-go: coleta interrompida\n"
     assert process_gone(call["pid"])
     assert server.requests == []
+
+
+# Cancelamento dos comandos `key` ---------------------------------------------------------
+
+KEY_RUNNER = (
+    "import sys\n"
+    "from metreo.interfaces.cli.main import main\n"
+    "if sys.argv[2]:\n"
+    "    sys.executable = sys.argv[2]  # a sonda passa a ser o processo falso\n"
+    "sys.exit(main(['opencode-go', 'key', sys.argv[1]]))\n"
+)
+
+
+def interrupt_key(env: GoEnv, action: str, waiting: SecretTool, probe: str = "") -> None:
+    """Envia `SIGINT` a `key <action>` enquanto o falso `waiting` dorme."""
+    process = subprocess.Popen(
+        [sys.executable, "-c", KEY_RUNNER, action, probe],
+        env=env.child_env(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        process.stdin.write(SENTINEL.encode())
+        process.stdin.close()
+        process.stdin = None
+        call = waiting.wait_started()
+        started = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        out, err = process.communicate(timeout=10)
+        assert time.monotonic() - started < 5
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    assert (process.returncode, out, err) == (130, b"", CANCELLED.encode())
+    assert process_gone(call["pid"])
+    assert SENTINEL not in "".join([*call["argv"], *call["env"].values()])
+
+
+@pytest.mark.parametrize("action", ["set", "clear", "status"])
+def test_sigint_while_secret_tool_runs(env, action):
+    env.tool.setup(sleep=30)
+    interrupt_key(env, action, env.tool)
+
+
+@pytest.mark.parametrize("action", ["clear", "status"])
+def test_sigint_while_the_probe_runs(env, action):
+    env.tool.setup(code=1)
+    directory = env.root / "probe"
+    directory.mkdir()
+    probe = SecretTool(directory).setup(sleep=30)
+    interrupt_key(env, action, probe, str(probe.path))
 
 
 # CA19 ------------------------------------------------------------------------------------
