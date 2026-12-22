@@ -395,6 +395,7 @@ src/metreo/
 │   ├── provider_status.py   # Páginas de status dos provedores
 │   └── secret_store.py      # Reexport do adaptador do Secret Service
 ├── storage/                 # Camada de persistência e coordenação local
+│   ├── alert_settings.py    # Limiar do alerta de ritmo
 │   ├── alerts.py            # Estado compartilhado do motor de alertas
 │   ├── dedup.py             # Deduplicação
 │   ├── files.py             # Diretório de estado, travas e escrita atômica
@@ -407,12 +408,13 @@ src/metreo/
 ├── intelligence/            # Camada de inteligência operacional
 │   ├── alerts.py            # Motor de alertas
 │   ├── coincidence.py       # Coincidência entre sinais locais e incidentes
-│   ├── presentation.py      # Textos do ICS e da saúde comuns ao `status` e à TUI
+│   ├── presentation.py      # Textos do ICS, da saúde e dos alertas comuns à CLI e à TUI
 │   └── sustainable_index.py # Índice de Consumo Sustentável (ICS)
 └── interfaces/              # Agregador neutro de superfícies (headless)
     ├── cli/                 # Interface de linha de comando (`metreo`)
     │   ├── main.py          # Entrada e subcomandos
     │   ├── parser.py        # Ajuda e erros de uso em português
+    │   ├── alerts.py        # `alerts`, `alerts pace` e avaliação ao fim das coletas
     │   ├── antigravity.py   # `antigravity collect`
     │   ├── claude.py        # `claude install` e `uninstall`
     │   ├── codex.py         # `codex collect`
@@ -421,6 +423,7 @@ src/metreo/
     │   └── status.py        # `status`
     ├── tui/                 # Painel no terminal (`metreo tui`)
     │   ├── __main__.py      # Entrada, checagem do terminal e código de saída
+    │   ├── alerts.py        # Leitura e textos dos alertas
     │   ├── app.py           # App Textual: teclas, temporizadores e layout
     │   ├── cards.py         # Texto do cartão de cada harness
     │   └── collection.py    # Subprocessos de coleta e de consulta de saúde
