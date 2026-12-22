@@ -16,6 +16,7 @@ Fundação do marco M1 em construção (Python 3.14 + `uv`, fronteira lógica en
   - [ADR 0002 — Coordenação de estado compartilhado em disco local](docs/adr/0002-coordenacao-estado-compartilhado-local.md)
   - [ADR 0003 — Contrato de snapshot versionado](docs/adr/0003-contrato-de-snapshot.md)
   - [ADR 0004 — Persistência de histórico e deduplicação](docs/adr/0004-persistencia-historico-alertas.md) (status "proposto")
+  - [ADR 0005 — Estado do motor de alertas](docs/adr/0005-estado-do-motor-de-alertas.md) (status "proposto")
 
 ## Como executar os comandos
 
@@ -297,6 +298,18 @@ Para iniciar um histórico novo após perda da chave, pare os escritores, mova o
 corrija o acesso ao cofre e reinicie a aplicação. O histórico arquivado depende da chave
 original para voltar a ser consultado.
 
+Os alertas ficam em `alerts/quota.json` (franquias, bloqueio e ritmo) e
+`alerts/incidents.json` (incidentes). Se um deles estiver corrompido, for de outra versão ou
+passar de 8 MiB, ele é preservado, só o domínio dele deixa de ser avaliado e o motor informa
+`corrupt_state`. Mova o arquivo para fora do diretório de estado; o outro domínio não é
+afetado. As condições ainda em vigor (franquia crítica, déficit de ritmo e incidente aberto)
+alertam mais uma vez na avaliação seguinte.
+
+O `quota.json` usa a mesma chave do histórico. Sem ela, ou com uma chave diferente, o motor
+informa `key_unavailable`, não toca no arquivo e continua avaliando os incidentes. Para
+trocar uma chave perdida, mova também `alerts/quota.json`, junto com os `history.json` e o
+`history-key.json`.
+
 ## Estrutura inicial
 
 ```text
@@ -305,6 +318,7 @@ src/metreo/
 ├── __main__.py              # Entrada `python -m metreo`
 ├── secret_store.py          # Adaptador do Secret Service
 ├── core/                    # Contratos neutros e utilitários compartilhados
+│   ├── alerts.py            # Registros e visão dos alertas
 │   ├── bottleneck.py        # Janela mais restritiva
 │   ├── drift.py             # Detecção de schema drift
 │   ├── merge.py             # Fusão de coletas com a última leitura
@@ -325,6 +339,7 @@ src/metreo/
 │   ├── provider_status.py   # Páginas de status dos provedores
 │   └── secret_store.py      # Reexport do adaptador do Secret Service
 ├── storage/                 # Camada de persistência e coordenação local
+│   ├── alerts.py            # Estado compartilhado do motor de alertas
 │   ├── dedup.py             # Deduplicação
 │   ├── files.py             # Diretório de estado, travas e escrita atômica
 │   ├── history.py           # Histórico
@@ -334,6 +349,7 @@ src/metreo/
 │   ├── secret_store.py      # Reexport do adaptador do Secret Service
 │   └── snapshots.py         # Leitura e gravação de snapshots
 ├── intelligence/            # Camada de inteligência operacional
+│   ├── alerts.py            # Motor de alertas
 │   ├── coincidence.py       # Coincidência entre sinais locais e incidentes
 │   ├── presentation.py      # Textos do ICS e da saúde comuns ao `status` e à TUI
 │   └── sustainable_index.py # Índice de Consumo Sustentável (ICS)
