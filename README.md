@@ -30,7 +30,7 @@ uv run metreo claude install    # passa a entrada da statusLine pelo METREO
 uv run metreo claude uninstall  # devolve a statusLine anterior
 ```
 
-Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, `~/.claude`); configurações de projeto e gerenciadas ficam intocadas. O arquivo é regravado como JSON com 2 espaços. A captura fica em `$XDG_STATE_HOME/metreo/claude_code/` (sem a variável, `~/.local/state/metreo/claude_code/`).
+Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, `~/.claude`); configurações de projeto e gerenciadas ficam intocadas. O arquivo é regravado como JSON com 2 espaços. A captura fica em `$XDG_STATE_HOME/metreo/claude_code/` (sem a variável, `~/.local/state/metreo/claude_code/`): cada captura gravada em `capture.json` também atualiza o `snapshot.json` ao lado, que o [`metreo status`](#consulta-do-estado) lê. Uma falha preserva a última leitura válida, marcada como indisponível. Se o snapshot estiver corrompido ou travado, só a captura é gravada.
 
 **Primeira leitura:** logo depois de instalar, não há valor nenhum. A primeira execução da statusline vista em cada sessão do Claude Code só registra o ponto de partida, mesmo que já traga os limites, porque eles podem ser antigos. A leitura é gravada numa execução seguinte da mesma sessão, quando há uma nova resposta da API: basta enviar mais uma mensagem e esperar a resposta. Uma sessão aberta e parada aparece como antiga depois de 180 s.
 
@@ -42,7 +42,7 @@ Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, 
 
 **Comandos anteriores não suportados** (a instalação recusa, sem alterar nada): com erro de sintaxe, com sintaxe exclusiva do `bash` (como `<(...)`), com `<<` ou terminados em `\`. O comando passa a rodar entre parênteses: no `dash`, um `alias` definido nele deixa de valer; no `bash`, `shopt -s extglob` seguido de um padrão extglob vira erro.
 
-**O que a desinstalação remove:** o trecho do METREO no comando, o registro e a captura. Se não havia statusline antes, a chave `statusLine` sai inteira, inclusive campos que você tenha acrescentado nela.
+**O que a desinstalação remove:** o trecho do METREO no comando, o registro, a captura e o `snapshot.json` do Claude Code (a captura e o snapshot também são apagados na troca de perfil e de diretório de estado). Se não havia statusline antes, a chave `statusLine` sai inteira, inclusive campos que você tenha acrescentado nela.
 
 **Restaurar à mão:** o seu comando anterior não é copiado para lugar nenhum; ele continua no próprio `statusLine.command`, entre a linha com `:` e o `)` final. Devolva esse trecho como valor de `command`. Se o comando instalado não tiver essas linhas, não havia comando anterior: apague a chave `statusLine`.
 
@@ -135,6 +135,62 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 **O que nunca é exposto:** a chave não vai para arquivos do METREO, `argv`, stdout, stderr, snapshot nem para o ambiente de subprocessos. Os subprocessos são o `secret-tool` e a sonda (um processo Python do próprio METREO, que só verifica se o item existe no cofre e não lê nem recebe a chave). Os dois recebem só `PATH`, `HOME`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `LANG` e `LC_ALL`, e a chave vai só para o `secret-tool`, pelo stdin, no `key set`.
 
+## Consulta do estado
+
+`metreo status` mostra a franquia já gravada dos quatro harnesses (Claude Code, Codex CLI, Antigravity e OpenCode Go, sempre nessa ordem). Ele só lê: não coleta, não acessa a rede e não grava nada.
+
+```bash
+uv run metreo status               # resumo legível, com todas as janelas
+uv run metreo status --json        # um documento JSON
+uv run metreo status --statusline  # uma linha, com o tempo até renovar
+uv run metreo status --tmux        # uma linha curta
+```
+
+As três opções não se combinam. As linhas compactas mostram, por harness, o **percentual restante** da janela mais restritiva (`~` indica valor estimado; `--`, sem valor) e as marcas `bloqueado`, `falha`, `ausente`, `indisponível` e `antigo`. Sem coleta periódica, uma leitura aparece como antiga 180 s depois da última coleta ou captura. O Claude Code só tem dados depois de uma captura gravada com o METREO instalado.
+
+**Códigos de saída:**
+
+| Código | Situação |
+|---|---|
+| 0 | leitura feita, mesmo sem dados, com dados antigos ou com falha de coleta registrada |
+| 1 | algum `snapshot.json` corrompido, de outra versão ou harness, ou ilegível (os demais são exibidos e o stderr diz qual), ou erro interno |
+| 2 | erro de uso |
+
+**Formato do `--json`:**
+
+```json
+{
+  "format_version": 1,
+  "generated_at": "2026-12-22T12:00:00.000000Z",
+  "harnesses": [
+    {"harness": "claude_code", "error": null, "snapshot": null}
+  ]
+}
+```
+
+`harnesses` tem sempre os quatro itens. `error` é `null`, `corrupt_state` ou `unreadable`. `snapshot` segue o [contrato de snapshot](docs/adr/0003-contrato-de-snapshot.md), acrescido de `generated_at` e do `freshness` de cada métrica, ou é `null` sem leitura ou com erro. É a única saída que traz o pseudônimo da conta (`account`). Uma mudança incompatível aumenta o `format_version`.
+
+**tmux** (`~/.tmux.conf`; troque o caminho pelo do seu clone):
+
+```tmux
+set -g status-interval 30
+set -g status-right-length 120
+set -g status-right '#(/caminho/do/metreo/.venv/bin/metreo status --tmux)'
+```
+
+**Statusline do Claude Code** (`~/.claude/settings.json`). Configure o comando e depois rode `metreo claude install`, para a captura passar por ele. Se o METREO já estiver instalado, rode `uninstall` antes:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "/caminho/do/metreo/.venv/bin/metreo status --statusline || :"
+  }
+}
+```
+
+O `|| :` é necessário porque o Claude Code apaga a linha quando o comando sai com código diferente de zero. O METREO não altera o `tmux.conf` nem escreve esse comando por você.
+
 ## Recuperação de estado local
 
 Os arquivos de estado ficam em `$XDG_STATE_HOME/metreo/`, ou em `~/.local/state/metreo/`
@@ -163,6 +219,7 @@ src/metreo/
 ├── __main__.py              # Entrada `python -m metreo`
 ├── secret_store.py          # Adaptador do Secret Service
 ├── core/                    # Contratos neutros e utilitários compartilhados
+│   ├── bottleneck.py        # Janela mais restritiva
 │   ├── drift.py             # Detecção de schema drift
 │   ├── merge.py             # Fusão de coletas com a última leitura
 │   ├── serialization.py     # Forma serializada do snapshot
@@ -193,7 +250,8 @@ src/metreo/
     │   ├── antigravity.py   # `antigravity collect`
     │   ├── claude.py        # `claude install` e `uninstall`
     │   ├── codex.py         # `codex collect`
-    │   └── opencode_go.py   # `opencode-go collect` e `key`
+    │   ├── opencode_go.py   # `opencode-go collect` e `key`
+    │   └── status.py        # `status`
     ├── tui/                 # Espaço reservado para a TUI (M1/F5)
     └── gnome/               # Espaço reservado para o indicador GNOME (M4/F12)
 ```
