@@ -75,7 +75,7 @@ def test_main_help_flag_matches_output_without_args(
 def test_main_help_lists_one_described_example_per_command(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Abaixo de `Exemplos:` há cinco linhas, cada uma com comando e descrição."""
+    """Abaixo de `Exemplos:` há sete linhas, cada uma com comando e descrição."""
     main([])
     lines = capsys.readouterr().out.split("\nExemplos:\n")[1].rstrip("\n").split("\n")
     commands = [
@@ -83,6 +83,7 @@ def test_main_help_lists_one_described_example_per_command(
         "metreo codex collect",
         "metreo antigravity collect",
         "metreo opencode-go collect",
+        "metreo health collect",
         "metreo status",
         "metreo tui",
     ]
@@ -111,6 +112,8 @@ def test_main_help_lists_one_described_example_per_command(
         "opencode-go key set",
         "opencode-go key clear",
         "opencode-go key status",
+        "health",
+        "health collect",
         "status",
     ],
 )
@@ -126,7 +129,7 @@ def test_help_is_in_portuguese(command: str, capsys: pytest.CaptureFixture[str])
     assert "mostra esta ajuda e encerra" in captured.out
     for english in ("usage:", "positional arguments", "options:", "show this help"):
         assert english not in captured.out
-    has_positionals = command in ("", "claude", "codex", "antigravity", "opencode-go")
+    has_positionals = command in ("", "claude", "codex", "antigravity", "opencode-go", "health")
     has_positionals = has_positionals or command == "opencode-go key"
     assert ("\nargumentos posicionais:\n" in captured.out) == has_positionals
     assert ("Exemplos:" in captured.out) == (command == "")
@@ -178,7 +181,7 @@ def test_unrecognized_parser_error_falls_back_to_generic_message(
 
 
 @pytest.mark.parametrize(
-    "command", ["claude", "codex", "antigravity", "opencode-go", "opencode-go key"]
+    "command", ["claude", "codex", "antigravity", "opencode-go", "opencode-go key", "health"]
 )
 def test_subcommand_without_action_is_a_usage_error(
     command: str, capsys: pytest.CaptureFixture[str]

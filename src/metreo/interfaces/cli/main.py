@@ -6,7 +6,7 @@ import sys
 from collections.abc import Sequence
 
 from metreo import __version__
-from metreo.interfaces.cli import antigravity, claude, codex, opencode_go, status
+from metreo.interfaces.cli import antigravity, claude, codex, health, opencode_go, status
 from metreo.interfaces.cli.parser import ArgumentParser
 
 _EXAMPLES = """\
@@ -15,6 +15,7 @@ Exemplos:
   metreo codex collect        coleta a franquia do Codex CLI
   metreo antigravity collect  coleta a franquia do Antigravity
   metreo opencode-go collect  coleta a franquia do OpenCode Go
+  metreo health collect       consulta a saúde pública dos provedores
   metreo status               mostra a franquia já gravada, sem coletar
   metreo tui                  abre o painel interativo no terminal
 """
@@ -73,6 +74,18 @@ def build_parser() -> argparse.ArgumentParser:
     key_actions.add_parser("set", help="lê a chave sem eco (ou do stdin) e a grava no cofre")
     key_actions.add_parser("clear", help="remove do cofre a chave do METREO")
     key_actions.add_parser("status", help="informa de onde a chave viria, sem mostrá-la")
+    health_parser = commands.add_parser("health", help="saúde pública dos provedores")
+    health_parser.set_defaults(help_parser=health_parser)
+    health_actions = health_parser.add_subparsers(dest="action")
+    health_collect = health_actions.add_parser(
+        "collect", help="consulta as páginas de status oficiais e grava o resultado"
+    )
+    health_collect.add_argument(
+        "--provider",
+        choices=("anthropic", "openai", "opencode", "google"),
+        help="limita a consulta a um provedor",
+    )
+    health_collect.add_argument("--force", action="store_true", help="ignora o intervalo mínimo")
     status_parser = commands.add_parser("status", help="mostra a franquia já gravada, sem coletar")
     formats = status_parser.add_mutually_exclusive_group()
     for name, help_text in (
@@ -116,6 +129,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "antigravity" and args.action == "collect":
         return antigravity.collect(args.agy, args.force)
+
+    if args.command == "health" and args.action == "collect":
+        return health.collect(args.provider, args.force)
 
     if args.command == "opencode-go":
         if args.action == "collect":
