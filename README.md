@@ -219,7 +219,7 @@ O ICS não garante consumo futuro nem prevê nada. Uma taxa alta perto da renova
 
 ### Saúde do provedor e coincidências
 
-Cada harness mostra o estado do provedor (Anthropic, OpenAI, OpenCode ou Google) pela última [consulta](#saúde-pública-dos-provedores) válida, de até 15 minutos; fora disso, `desconhecido` e a causa. Fora do `operacional`, aparece a página oficial, e até 3 incidentes com título, início e link. **Coincidência temporal** quer dizer só que um incidente estava aberto no horário de uma falha de coleta ou de um bloqueio local: não indica causa.
+Cada harness mostra o estado do provedor (Anthropic, OpenAI, OpenCode ou Google) pela última [consulta](#saúde-pública-dos-provedores) válida, de até 15 minutos; fora disso, `desconhecido` e a causa. Em manutenção, degradado, interrupção parcial ou interrupção, aparece a página oficial (não em `operacional` nem em `desconhecido`). Com uma leitura de saúde válida, em qualquer estado, aparecem também até 3 incidentes (abertos ou que coincidem com um sinal local), com título, início e link. **Coincidência temporal** quer dizer só que um incidente estava aberto no horário de uma falha de coleta ou de um bloqueio local: não indica causa.
 
 **tmux** (`~/.tmux.conf`; troque o caminho pelo do seu clone):
 

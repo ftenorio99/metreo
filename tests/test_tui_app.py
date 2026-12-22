@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import pytest
 from textual.containers import VerticalScroll
+from textual.content import Content
 from textual.geometry import Region
 from textual.widgets import Static
 
@@ -326,6 +327,42 @@ def test_colors_are_only_ansi_and_cover_the_symbol_and_label(state) -> None:
         assert colored == {"● ok": "ansi_green"}
 
     scenario(world, steps)
+
+
+def colored_spans(content) -> list[tuple[str, str]]:
+    return [
+        (content.plain[span.start : span.end], span.style)
+        for span in content.spans
+        if span.style != "bold"
+    ]
+
+
+def test_symbols_inside_incident_titles_get_no_color(state) -> None:
+    """Issue #55, CA1: só o símbolo do cartão colore, nunca o que está no título."""
+    store(state, Harness.CODEX_CLI)
+    world = World()
+    titles = ("API down! Investigating", "Falha? Investigando")
+    incidents = [incident(str(number), title, now=world.now) for number, title in enumerate(titles)]
+    store_health(state, health(HealthState.DEGRADED, *incidents, now=world.now))
+
+    async def steps(pilot) -> None:
+        colored = colored_spans(card(world.app, Harness.CODEX_CLI).render())
+        assert "ansi_red" not in [style for _, style in colored]
+        for title in titles:
+            assert [(text, style) for text, style in colored if title[-6:] in text] == [
+                (f"◆ incidente: {title}", "ansi_yellow")
+            ]
+
+    scenario(world, steps)
+
+
+@pytest.mark.parametrize("prefix", ["", "  ", "97% · ", "  renova · "])
+def test_symbols_are_colored_where_the_card_puts_them(prefix) -> None:
+    """Issue #55, CA2: início da linha, linha recuada e depois de ` · `."""
+    for color, symbols in app_module._TONES.items():
+        for symbol in symbols:
+            content = app_module._toned(Content(f"título\n{prefix}{symbol} marca · fim"))
+            assert colored_spans(content) == [(f"{symbol} marca ", color)]
 
 
 def check_layout(world, width: int) -> None:
