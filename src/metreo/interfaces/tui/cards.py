@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
+from metreo.collectors.provider_status import SOURCES
 from metreo.core.bottleneck import has_renewed, most_restrictive
 from metreo.core.presentation import (
     EMPTY_MARKS,
@@ -20,7 +21,16 @@ from metreo.core.presentation import (
     metric_marks,
     window_marks,
 )
+from metreo.core.provider_health import HARNESS_PROVIDER, HealthState
 from metreo.core.snapshot import CollectorSnapshot, CollectorStatus, Harness, QuotaMetric
+from metreo.core.staleness import DEFAULT_POLICIES
+from metreo.intelligence.presentation import ProviderEntry, index_pieces, provider_entries
+from metreo.intelligence.sustainable_index import (
+    PaceCondition,
+    SustainableIndex,
+    evaluate_sustainable_index,
+)
+from metreo.storage.provider_health import HealthRead
 from metreo.storage.snapshots import SnapshotRead
 
 COLLECTING = "coletando…"
@@ -50,6 +60,22 @@ MARK_SYMBOLS = {
     "parcial": "◐",
     "completude desconhecida": "?",
 }
+CONDITION_SYMBOLS = {
+    PaceCondition.SURPLUS: "▲",
+    PaceCondition.BALANCED: "=",
+    PaceCondition.CONTENTION: "▼",
+}
+HEALTH_SYMBOLS = {
+    HealthState.OPERATIONAL: "✓",
+    HealthState.MAINTENANCE: "◇",
+    HealthState.DEGRADED: "◒",
+    HealthState.PARTIAL_OUTAGE: "◑",
+    HealthState.MAJOR_OUTAGE: "✖",
+    HealthState.UNKNOWN: "¿",
+}
+INCIDENT_SYMBOL = "◆"
+COINCIDENCE_SYMBOL = "≡"
+IDEAL_MARKER = "┃"
 
 
 @dataclass(frozen=True)
@@ -58,13 +84,25 @@ class CardText:
     body: str = ""
 
 
-def bar(value: float, cells: int) -> str:
-    """Barra do % restante: só `0` fica vazia e só `100` fica toda cheia."""
+def _cells_of(value: float, cells: int) -> int:
+    """Células de um percentual: piso, com mínimo de uma acima de 0."""
     value = round(value, 6)
     filled = math.floor(value * cells / 100)
-    if value > 0:
-        filled = max(filled, 1)
-    return "█" * filled + "░" * (cells - filled)
+    return max(filled, 1) if value > 0 else filled
+
+
+def bar(value: float, cells: int, ideal: float | None = None) -> str:
+    """Barra do % restante: só `0` fica vazia e só `100` fica toda cheia.
+
+    O marcador do saldo ideal entra entre as células, sem substituir nenhuma, e usa a mesma
+    conta da parte cheia, para nunca contradizer os números.
+    """
+    filled = _cells_of(value, cells)
+    text = "█" * filled + "░" * (cells - filled)
+    if ideal is None:
+        return text
+    position = _cells_of(ideal, cells)
+    return text[:position] + IDEAL_MARKER + text[position:]
 
 
 def _pack(pieces: Iterable[str], width: int, indent: str = "") -> list[str]:
@@ -140,15 +178,58 @@ def _window_lines(
     width: int,
     bar_cells: int,
 ) -> list[str]:
+    index = evaluate_sustainable_index(metric, DEFAULT_POLICIES[snapshot.harness], now)
     head = [f"{metric.identity.window:<7}"]
     if metric.remaining_percent is not None:
-        head.append(bar(metric.remaining_percent, bar_cells))
+        head.append(bar(metric.remaining_percent, bar_cells, index.ideal_balance))
     head.append(format_percent(metric.remaining_percent, metric.precision))
     details = _renewal(metric, now)
     if restrictive:
         details.append(RESTRICTIVE)
     details.extend(_marked(window_marks(snapshot, metric, now)))
-    return [" ".join(head), *_pack(details, width, _INDENT)]
+    return [
+        " ".join(head),
+        *_pack(details, width, _INDENT),
+        *_pack(_index_pieces(index), width, _INDENT),
+    ]
+
+
+def _index_pieces(index: SustainableIndex) -> list[str]:
+    pieces = index_pieces(index)
+    if index.condition is not None:
+        pieces[-1] = f"{CONDITION_SYMBOLS[index.condition]} {pieces[-1]}"
+    return pieces
+
+
+def _entry_lines(entry: ProviderEntry, width: int) -> list[str]:
+    """Símbolo no primeiro pedaço; os demais descem recuados."""
+    first, *others = entry.pieces
+    if entry.kind == "state":
+        first = f"{HEALTH_SYMBOLS[entry.state]} {first}"
+    elif entry.kind == "incident":
+        first = f"{INCIDENT_SYMBOL} {first}"
+    elif entry.kind == "coincidence":
+        first = f"{COINCIDENCE_SYMBOL} {first}"
+    else:
+        return [first]
+    lines = _pack([first, *others], width, _INDENT)
+    lines[0] = lines[0].removeprefix(_INDENT)
+    return lines
+
+
+def _provider_block(
+    harness: Harness, read: SnapshotRead, health: HealthRead, now: datetime, width: int
+) -> str:
+    source = SOURCES.get(HARNESS_PROVIDER[harness])
+    entries = provider_entries(
+        harness,
+        read.snapshot,
+        health.health,
+        health.error,
+        None if source is None else source.page,
+        now,
+    )
+    return "\n".join(line for entry in entries for line in _entry_lines(entry, width))
 
 
 def _windows(snapshot: CollectorSnapshot, now: datetime, width: int, bar_cells: int) -> list[str]:
@@ -174,8 +255,24 @@ def card_text(
     width: int,
     bar_cells: int,
     collecting: bool = False,
+    health: HealthRead | None = None,
 ) -> CardText:
-    """Destaque do gargalo e, abaixo, o estado, a procedência e todas as janelas."""
+    """Destaque do gargalo e, abaixo, o estado, as janelas e, com `health`, o provedor."""
+    card = _collector_card(harness, read, now, width, bar_cells, collecting)
+    if health is None:
+        return card
+    provider = _provider_block(harness, read, health, now, width)
+    return CardText(card.highlight, f"{card.body}\n\n{provider}")
+
+
+def _collector_card(
+    harness: Harness,
+    read: SnapshotRead,
+    now: datetime,
+    width: int,
+    bar_cells: int,
+    collecting: bool,
+) -> CardText:
     body = [COLLECTING] if collecting else []
     snapshot = read.snapshot
     if snapshot is None:

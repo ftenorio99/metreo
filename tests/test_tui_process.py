@@ -6,6 +6,7 @@ import pty
 import re
 import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -17,7 +18,7 @@ import pytest
 
 from metreo.collectors.opencode_go import ENV_VAR
 from metreo.core.snapshot import Harness
-from metreo.interfaces.tui.collection import Collections
+from metreo.interfaces.tui.collection import SHUTDOWN_SECONDS, Collections
 from metreo.storage import files
 from metreo.storage.snapshots import save_snapshot
 from test_status_cli import ACCOUNT, metric, snapshot
@@ -56,6 +57,8 @@ class Environment:
             "XDG_STATE_HOME": str(root / "xdg"),
             "TERM": "xterm-256color",
             ENV_VAR: KEY,
+            # Porta sem serviço: a consulta de saúde que o painel dispara não sai para a rede.
+            "https_proxy": "http://127.0.0.1:9",
         }
 
     def seed_opencode(self) -> None:
@@ -240,6 +243,39 @@ def test_key_reaches_only_the_opencode_go_collection() -> None:
     }
     assert all(env["PATH"] == "/x" for _, env in calls.values())
     assert not any(KEY in word for argv, _ in calls.values() for word in argv)
+
+
+def test_health_query_gets_no_key_and_ends_with_sigterm(tmp_path) -> None:
+    """Issue #15, CA19: processo de verdade, preso num proxy que nunca responde."""
+    calls = []
+
+    def spawn(argv, **kwargs):
+        calls.append((kwargs, subprocess.Popen(argv, **kwargs)))
+        return calls[-1][1]
+
+    with socket.create_server(("127.0.0.1", 0)) as proxy:
+        proxy.settimeout(20)
+        environ = {
+            "PATH": str(tmp_path),
+            "HOME": str(tmp_path),
+            "XDG_STATE_HOME": str(tmp_path),
+            "https_proxy": f"http://127.0.0.1:{proxy.getsockname()[1]}",
+            ENV_VAR: KEY,
+        }
+        collections = Collections(spawn, environ)
+        collections.start_health()
+        connection, _ = proxy.accept()  # a consulta está em andamento
+        with connection:
+            ((kwargs, child),) = calls
+            assert ENV_VAR not in kwargs["env"]
+            assert kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+            with open(f"/proc/{child.pid}/environ", "rb") as handle:
+                assert KEY.encode() not in handle.read()
+            started = time.monotonic()
+            collections.wait()
+
+    assert child.poll() == 143
+    assert time.monotonic() - started < SHUTDOWN_SECONDS
 
 
 @pytest.mark.parametrize(
