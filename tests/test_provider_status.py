@@ -155,6 +155,17 @@ def test_ca4_statuspage_without_started_at_uses_created_at():
     assert found.started_at == NOW - timedelta(hours=2)
 
 
+def test_ca4_resolution_time_comes_from_the_source():
+    raw = statuspage_incident(status="resolved", resolved_at="2026-12-22T07:30:00-03:00")
+    (found,) = statuspage([raw])[1]
+    assert found.resolved_at == NOW - timedelta(minutes=90)
+    assert found.resolved_at.utcoffset() == timedelta(0)
+    assert found.resolved_at != found.updated_at
+
+    (other,) = opencode(incidents=[opencode_incident(resolvedAt=NOW_MS - 1_800_000)])[1]
+    assert other.resolved_at == NOW - timedelta(minutes=30)
+
+
 @pytest.mark.parametrize("impact", ["none", "minor", "major", "critical", "outro"])
 def test_ca5_statuspage_severity(impact):
     (found,) = statuspage([statuspage_incident(impact=impact)])[1]
@@ -203,6 +214,23 @@ def test_ca6_opencode_scope():
 def test_ca7_resolved_without_time_uses_updated_at(status):
     (found,) = statuspage([statuspage_incident(status=status)])[1]
     assert found.resolved_at == found.updated_at
+
+
+def test_ca7_source_resolution_time_drops_old_incidents(server):
+    day = timedelta(hours=24)
+    old = NOW - day - timedelta(seconds=1)
+    server.bodies["/anthropic/1"]["incidents"] = [
+        statuspage_incident("limite", status="resolved", resolved_at=(NOW - day).isoformat()),
+        statuspage_incident("antigo", status="resolved", resolved_at=old.isoformat()),
+    ]
+    start = NOW_MS - 90_000_000
+    server.bodies["/opencode/0"]["incidents"] = [
+        opencode_incident("limite", startedAt=start, resolvedAt=NOW_MS - 86_400_000),
+        opencode_incident("antigo", startedAt=start, resolvedAt=NOW_MS - 86_401_000),
+    ]
+    for provider in (Provider.ANTHROPIC, Provider.OPENCODE):
+        health = fetch_health(server.source(provider), attempted_at=NOW, now=lambda: NOW)
+        assert [item.id for item in health.incidents] == ["limite"], provider
 
 
 def test_ca8_title_is_sanitized_and_body_is_dropped(server):
