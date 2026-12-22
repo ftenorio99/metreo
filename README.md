@@ -191,6 +191,34 @@ set -g status-right '#(/caminho/do/metreo/.venv/bin/metreo status --tmux)'
 
 O `|| :` é necessário porque o Claude Code apaga a linha quando o comando sai com código diferente de zero. O METREO não altera o `tmux.conf` nem escreve esse comando por você.
 
+## Painel no terminal (TUI)
+
+`metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. As marcas são as do [`metreo status`](#consulta-do-estado). Exige um terminal interativo.
+
+```bash
+uv run metreo tui
+```
+
+| Tecla | Ação |
+|---|---|
+| `r` | coleta agora, sem `--force` |
+| `1` a `4` | foca o cartão e rola até ele |
+| setas, `PgUp`, `PgDn` | rolam o conteúdo |
+| `q` ou `Ctrl+C` | sai |
+
+**Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. O Claude Code continua passivo: a leitura dele vem da statusline. A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
+
+Abra o painel num shell em que `codex` e `agy` estejam no `PATH` (com `fnm` ou `nvm`, o do seu shell interativo). Sem isso, a coleta marca o harness como ausente, mesmo que uma leitura anterior tenha sido feita com `--codex` ou `--agy`; o valor é preservado, mas aparece como indisponível.
+
+Com 104 colunas ou mais, os cartões ficam em 2 colunas. Ao sair, as coletas em andamento recebem `SIGTERM` e o painel as espera por até 6 s.
+
+| Código | Situação |
+|---|---|
+| 0 | saída por `q`, `Ctrl+C` ou `SIGINT` |
+| 1 | sem terminal interativo ou erro interno |
+| 129 | `SIGHUP` |
+| 143 | `SIGTERM` |
+
 ## Recuperação de estado local
 
 Os arquivos de estado ficam em `$XDG_STATE_HOME/metreo/`, ou em `~/.local/state/metreo/`
@@ -222,6 +250,7 @@ src/metreo/
 │   ├── bottleneck.py        # Janela mais restritiva
 │   ├── drift.py             # Detecção de schema drift
 │   ├── merge.py             # Fusão de coletas com a última leitura
+│   ├── presentation.py      # Textos e formatação comuns ao `status` e à TUI
 │   ├── serialization.py     # Forma serializada do snapshot
 │   ├── snapshot.py          # Contrato de snapshot
 │   ├── staleness.py         # Atualidade das leituras
@@ -252,7 +281,11 @@ src/metreo/
     │   ├── codex.py         # `codex collect`
     │   ├── opencode_go.py   # `opencode-go collect` e `key`
     │   └── status.py        # `status`
-    ├── tui/                 # Espaço reservado para a TUI (M1/F5)
+    ├── tui/                 # Painel no terminal (`metreo tui`)
+    │   ├── __main__.py      # Entrada, checagem do terminal e código de saída
+    │   ├── app.py           # App Textual: teclas, temporizadores e layout
+    │   ├── cards.py         # Texto do cartão de cada harness
+    │   └── collection.py    # Subprocessos de coleta
     └── gnome/               # Espaço reservado para o indicador GNOME (M4/F12)
 ```
 
