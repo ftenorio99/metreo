@@ -35,7 +35,7 @@ _HARNESSES = {
 }
 _STATES = {
     CollectorStatus.OK: "ok",
-    CollectorStatus.WAITING: "aguardando a primeira leitura",
+    CollectorStatus.WAITING: "aguardando leitura",
     CollectorStatus.FAILED: "falha na coleta",
     CollectorStatus.ABSENT: "harness não encontrado",
     CollectorStatus.DISABLED: "desabilitado",

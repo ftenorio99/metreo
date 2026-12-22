@@ -174,7 +174,7 @@ As três opções não se combinam. As linhas compactas mostram, por harness, o 
 
 ```tmux
 set -g status-interval 30
-set -g status-right-length 120
+set -g status-right-length 200
 set -g status-right '#(/caminho/do/metreo/.venv/bin/metreo status --tmux)'
 ```
 
