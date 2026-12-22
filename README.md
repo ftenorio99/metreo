@@ -105,7 +105,7 @@ metreo opencode-go collect --force
 secret-tool lookup application fabrica-monitor provider opencode-go | metreo opencode-go key set
 ```
 
-**Sessões headless/SSH:** sem cofre disponível, defina `METREO_OPENCODE_GO_API_KEY` só na sessão, a partir de uma fonte segura. Quando definida e não vazia, ela prevalece sobre o cofre. Se for inválida, a coleta falha em vez de recorrer ao cofre. Evite gravá-la em arquivos de shell (`.bashrc`), onde ficaria em texto plano. A variável `OPENCODE_API_KEY` não é lida.
+**Sessões headless/SSH:** sem cofre disponível, os comandos avisam `cofre de segredos indisponível` em vez de dizer que não há chave. Nesse caso, defina `METREO_OPENCODE_GO_API_KEY` só na sessão, a partir de uma fonte segura. Quando definida e não vazia, ela prevalece sobre o cofre. Se for inválida, a coleta falha em vez de recorrer ao cofre. Evite gravá-la em arquivos de shell (`.bashrc`), onde ficaria em texto plano. A variável `OPENCODE_API_KEY` não é lida.
 
 Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). A consulta usa só `https://opencode.ai/inference/go/v1/usage`, nunca segue redirecionamentos e respeita as variáveis de proxy do ambiente.
 
@@ -120,7 +120,7 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 | 2 | opção desconhecida |
 | 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
 
-**O que nunca é exposto:** a chave não vai para arquivos do METREO, `argv`, stdout, stderr, snapshot nem para o ambiente de subprocessos. O único subprocesso é o `secret-tool`, que recebe só `PATH`, `HOME`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `LANG` e `LC_ALL`, e a chave só pelo stdin, no `key set`.
+**O que nunca é exposto:** a chave não vai para arquivos do METREO, `argv`, stdout, stderr, snapshot nem para o ambiente de subprocessos. Os subprocessos são o `secret-tool` e a sonda (um processo Python do próprio METREO, que só verifica se o item existe no cofre e não lê nem recebe a chave). Os dois recebem só `PATH`, `HOME`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `LANG` e `LC_ALL`, e a chave vai só para o `secret-tool`, pelo stdin, no `key set`.
 
 ## Estrutura inicial
 
