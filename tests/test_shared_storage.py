@@ -19,7 +19,13 @@ from metreo.core.snapshot import (
     WindowKind,
 )
 from metreo.storage import dedup, history, history_key, records, secret_store
-from metreo.storage.snapshots import load_snapshot, load_snapshot_strict
+from metreo.storage.snapshots import (
+    ReadError,
+    SnapshotRead,
+    load_snapshot,
+    load_snapshot_strict,
+    read_all,
+)
 
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -135,6 +141,19 @@ def test_strict_snapshot_distinguishes_missing_and_corrupt(tmp_path):
     with pytest.raises(records.CorruptState):
         load_snapshot_strict(path, Harness.CODEX_CLI)
     assert path.read_text() == "{broken"
+
+
+def test_read_all_isolates_each_harness(tmp_path):
+    corrupt = tmp_path / "codex_cli" / "snapshot.json"
+    corrupt.parent.mkdir()
+    corrupt.write_text("{broken")
+    (tmp_path / "antigravity" / "snapshot.json").mkdir(parents=True)
+    assert read_all(tmp_path) == {
+        Harness.CLAUDE_CODE: SnapshotRead(),
+        Harness.CODEX_CLI: SnapshotRead(error=ReadError.CORRUPT_STATE),
+        Harness.ANTIGRAVITY: SnapshotRead(error=ReadError.UNREADABLE),
+        Harness.OPENCODE_GO: SnapshotRead(),
+    }
 
 
 def test_limits_apply_without_losing_active_identifiers(state, monkeypatch):

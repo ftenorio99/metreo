@@ -4,6 +4,8 @@ A #9 pode reaproveitar ou substituir este módulo pelo snapshot compartilhado.
 """
 
 import json
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from metreo.core.serialization import from_dict, to_dict
@@ -37,6 +39,36 @@ def load_snapshot_strict(path: Path, harness: Harness) -> CollectorSnapshot | No
         return snapshot
     except ValueError, TypeError, KeyError, RecursionError:
         raise CorruptState("snapshot inválido") from None
+
+
+class ReadError(StrEnum):
+    CORRUPT_STATE = "corrupt_state"
+    UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True)
+class SnapshotRead:
+    """Snapshot de um harness, a ausência dele (os dois campos `None`) ou o erro de leitura."""
+
+    snapshot: CollectorSnapshot | None = None
+    error: ReadError | None = None
+
+
+def read_all(state: Path) -> dict[Harness, SnapshotRead]:
+    """Lê o snapshot de cada harness sem trava, pois a gravação é atômica.
+
+    A falha na leitura de um não afeta os outros.
+    """
+    reads = {}
+    for harness in Harness:
+        try:
+            snapshot = load_snapshot_strict(state / harness.value / "snapshot.json", harness)
+            reads[harness] = SnapshotRead(snapshot)
+        except CorruptState:  # subclasse de `OSError`: vem antes
+            reads[harness] = SnapshotRead(error=ReadError.CORRUPT_STATE)
+        except OSError:
+            reads[harness] = SnapshotRead(error=ReadError.UNREADABLE)
+    return reads
 
 
 def save_snapshot(path: Path, snapshot: CollectorSnapshot) -> None:
