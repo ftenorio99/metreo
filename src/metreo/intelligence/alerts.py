@@ -246,12 +246,16 @@ def _apply_reading(
         kinds.append(AlertKind.WINDOW_RENEWED)
         cycle, active, fired = cycle + 1, False, False
     resets_at = stored if received is None else received
+    # Sem horário na leitura, o guardado só define o ciclo enquanto não vence.
+    has_cycle = fixed and (
+        received is not None or (stored is not None and stored > metric.observed_at)
+    )
 
     remaining = metric.remaining_percent
     if remaining > _REARM:
         active = False
         # Com ciclo definido, só um horário adiado antes de vencer rearma dentro do ciclo.
-        if not (fixed and resets_at is not None) or (advanced and not renewed):
+        if not has_cycle or (advanced and not renewed):
             fired = False
     elif remaining <= _CRITICAL:
         active = True

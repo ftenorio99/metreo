@@ -173,6 +173,22 @@ def test_critical_without_cycle_rearms_only_above_the_margin(kind, resets_at, re
     assert engine.run(2, reading | {"remaining": 9}) == expected
 
 
+def test_critical_rearms_when_the_source_stops_sending_an_expired_reset():
+    engine = Engine()
+    reset = T0 + timedelta(seconds=10)
+    assert engine.run(0, {"remaining": 9, "resets_at": reset}) == CRITICAL
+    # Antes de vencer, o horário guardado ainda define o ciclo.
+    assert engine.run(1, {"remaining": 50, "resets_at": None}) == []
+    assert engine.run(2, {"remaining": 9, "resets_at": None}) == []
+    # Um horário vencido que a fonte ainda informa não encerra o ciclo.
+    assert engine.run(11, {"remaining": 50, "resets_at": reset}) == []
+    assert engine.run(12, {"remaining": 9, "resets_at": reset}) == []
+    assert engine.run(13, {"remaining": 11, "resets_at": None}) == []
+    assert engine.run(14, {"remaining": 9, "resets_at": None}) == []
+    assert engine.run(15, {"remaining": 11.1, "resets_at": None}) == []
+    assert engine.run(16, {"remaining": 9, "resets_at": None}) == CRITICAL
+
+
 def blocking(value, **fields):
     return {"remaining": 50, "blocking": value} | fields
 
