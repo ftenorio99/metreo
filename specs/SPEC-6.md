@@ -27,7 +27,7 @@ Passos, nesta ordem:
 5. **Resultado:** converte a resposta num `CollectionResult` (seções "Formato esperado", "Mapeamento" e "Conta").
 6. **Gravação:** sob `snapshot.lock` (prazo de 5 s), remove os temporários com o prefixo de `files.TEMP_PREFIX` em `codex_cli/`, relê o snapshot anterior, aplica `merge_snapshot(anterior, resultado, agora)` e grava `snapshot.json` com `write_atomic`. Trava ocupada além do prazo: sai com 1 e não grava. `attempted_at` é o início do passo 3. `generation` é a do snapshot lido no passo 2, ou 0 sem snapshot. Se o `merge_snapshot` devolver o próprio snapshot anterior (resultado de outra `generation` ou fora de ordem, `merge.py:87-91`), o arquivo não é regravado, e o código e a mensagem seguem o resultado da coleta, como na tabela "Saída".
 
-Um `snapshot.json` ilegível, de versão desconhecida ou de outro harness é tratado como ausente e regravado. Um erro do sistema operacional ao criar o diretório, ler ou gravar (ex.: permissão) não é tratado como ausente: sai com 1, sem gravar.
+Um `snapshot.json` corrompido, de versão desconhecida ou de outro harness é preservado byte a byte: o comando sai com 1 e avisa como na tabela "Saída", sem consultar a fonte (se a corrupção surgir durante a consulta, sem gravar). Um erro do sistema operacional ao criar o diretório, ler ou gravar (ex.: permissão) não é tratado como ausente: sai com 1, sem gravar.
 
 **Sinais e erros inesperados:** os handlers de `SIGTERM`, `SIGINT` e `SIGHUP` são instalados no início do passo 0 e valem até o fim do passo 5.
 - Sem app-server em execução (passos 0 a 3 e 5), o handler interrompe o comando na hora.
@@ -172,12 +172,13 @@ Nada em stdout. Em stderr, no máximo uma linha, sempre de texto fixo do METREO:
 | `failed`, `process_error` por interpretador ausente | 1 | `codex: falha na coleta (process_error): o interpretador do codex (ex.: node) não foi encontrado` |
 | demais `failed` | 1 | `codex: falha na coleta (<motivo>)`, com o valor de `FailureReason` |
 | estado inacessível: `snapshot.lock` ocupada além do prazo no passo 2 ou 6, ou erro do sistema ao criar o diretório, ler ou gravar | 1 | `codex: não foi possível acessar o estado do METREO` (nada gravado) |
+| `snapshot.json` corrompido, de versão desconhecida ou de outro harness, no passo 2 ou 6 | 1 | `codex: codex_cli/snapshot.json está corrompido ou é de outra versão e foi preservado; veja "Recuperação de estado local" no README` (nada gravado) |
 | erro inesperado fora da consulta e da conversão | 1 | `codex: erro interno do METREO` |
 | `--codex` não é arquivo regular executável | 2 | `codex: o caminho de --codex não é um executável` |
 | diretório de `--codex` com `:` | 2 | `codex: o diretório de --codex não pode conter ':'` |
 | `SIGTERM`, `SIGINT` ou `SIGHUP` do passo 0 ao 5 | 143, 130, 129 | `codex: coleta interrompida` |
 
-Nos casos `absent` e `failed`, o snapshot é gravado antes da mensagem. Opção desconhecida segue o erro padrão do `argparse` (código 2).
+Nos casos `absent` e `failed`, o snapshot é gravado antes da mensagem. Opção desconhecida e os demais erros de uso saem com o erro de uso em português, sem repetir o valor digitado (código 2).
 
 ### Isolamento
 A coleta do Codex só lê e grava em `codex_cli/` e não toca em `claude_code/` nem em arquivos de outro coletor. Uma falha dela não muda o estado dos outros.
@@ -207,7 +208,7 @@ nenhuma (Interface: não)
 | CA17 | Última leitura válida: `ok` seguido de `timeout`, `process_error`, `schema_drift` e `absent` mantém as séries com o valor e o `observed_at` anteriores, como `unavailable`, com `last_success_at` intacto, `last_attempt_at` novo e o motivo. O `ok` seguinte limpa o motivo. Uma série que deixou de vir fica `unavailable` | subprocesso `test_codex_cli.py` |
 | CA18 | Intervalo mínimo, com o relógio controlado pelo teste: diferença 0 pula; 29 s depois de `ok`, de `absent` e de `waiting` pula e 30 s coleta; 119 s depois de `failed` pula e 120 s coleta; `last_attempt_at` no futuro coleta; `--force` coleta dentro do intervalo. A consulta pulada não inicia processo nem altera `snapshot.json` | unitário `test_codex_cli.py` |
 | CA19 | Travas: com `collect.lock` ocupada, sai com 0 em menos de 1 s, sem iniciar processo nem gravar. Com `snapshot.lock` ocupada além de 5 s no passo 2, sai com 1 sem iniciar processo; no passo 6, sai com 1 e não grava. Duas coletas simultâneas iniciam no máximo um app-server. Durante a consulta, outro processo obtém `snapshot.lock` (a trava foi solta antes do passo 3). O falso lista os próprios descritores e nenhum aponta para `collect.lock` ou `snapshot.lock` | subprocesso `test_codex_cli.py` |
-| CA20 | `snapshot.json` corrompido, de `schema_version` desconhecida e de outro harness é regravado. Sem permissão de leitura no arquivo, sai com 1 sem gravar (teste pulado quando roda como root, que ignora a permissão). O diretório fica `0o700` e o arquivo `0o600`, mesmo com `umask` aberta. O temporário de uma execução morta é removido no passo 6 | unitário `test_codex_cli.py` |
+| CA20 | `snapshot.json` corrompido, de `schema_version` desconhecida e de outro harness é preservado, e o comando sai com 1 e a mensagem de estado corrompido. Sem permissão de leitura no arquivo, sai com 1 sem gravar (teste pulado quando roda como root, que ignora a permissão). O diretório fica `0o700` e o arquivo `0o600`, mesmo com `umask` aberta. O temporário de uma execução morta é removido no passo 6 | unitário `test_codex_cli.py` |
 | CA21 | Segredos: um segredo sintético no stderr do falso, em `error.message`, em `error.data`, num campo novo, no `accountId` e em `OPENAI_API_KEY` não aparece em `snapshot.json`, nos arquivos de `codex_cli/`, no stderr nem no stdout do METREO | subprocesso `test_codex_cli.py` |
 | CA22 | Isolamento: com `claude_code/` preenchido, uma coleta `ok`, `failed` e `absent` do Codex não muda os bytes nem os horários de modificação dos arquivos dele | unitário `test_codex_cli.py` |
 | CA23 | Obsolescência: `DEFAULT_POLICIES[Harness.CODEX_CLI]` é de 180 s, e o comentário de `staleness.py` o registra como decidido na SPEC-6, não como provisório | unitário `test_codex_collector.py` + leitura do diff |
@@ -425,3 +426,4 @@ nenhum
   - Sugestões: `ValueError` e `RecursionError` na leitura; `surrogatepass` no pseudônimo; `type(id) in (int, str)` nos pedidos do servidor; resposta 0 com `result` não objeto; total contado até a resposta 1; `observed_at` pelo relógio de parede; handlers desde o passo 0 e só registro durante o `Popen`; merge que devolve o anterior; código 127 lido com `WNOWAIT`; `ensure_private_dir` antes do passo 1; PRD F1 regra 5 e HMAC na decisão da conta; decisão do `limitId` separada da recomendação da triagem; riscos do opt-out e das credenciais de proxy; tamanho G registrado; CA18 com `absent` e `waiting`; CA20 pulado como root; roteiro com grupo `codex`, `realpath`, `todate` e D-Bus.
   - Decisões ratificadas pelo usuário: pseudônimo da conta, janelas `fixed`, política de telemetria e 180 s.
   - CAs alterados: CA2, CA3, CA6, CA8, CA9, CA10, CA11, CA12, CA13, CA18, CA20 e CA24. Nenhum incluído nem removido.
+- 2026-12-21: mudança (alterar, #41) — snapshot corrompido é preservado e avisado; erro de uso em português. CAs: incluídos nenhum; removidos nenhum; alterados CA20.

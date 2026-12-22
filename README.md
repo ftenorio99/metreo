@@ -79,8 +79,8 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 | Código | Situação |
 |---|---|
 | 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo depois de sucesso ou outra coleta em andamento |
-| 1 | Codex não encontrado, falha na coleta, consulta pulada depois de um desses dois ou estado do METREO inacessível |
-| 2 | `--codex` não é um executável, o diretório dele contém `:` ou a opção é desconhecida |
+| 1 | Codex não encontrado, falha na coleta, consulta pulada depois de um desses dois, `snapshot.json` corrompido (preservado) ou estado do METREO inacessível |
+| 2 | `--codex` não é um executável, o diretório dele contém `:` ou há erro de uso (opção desconhecida, valor ausente, ação ausente) |
 | 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
 
 **O que não é repassado ao Codex:** o app-server recebe só uma lista fechada de variáveis (locale, `HOME`, diretórios XDG, D-Bus, `CODEX_HOME`, certificados e proxy). Ficam de fora, entre outras, `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` e `NODE_EXTRA_CA_CERTS`. As variáveis de proxy passam porque a consulta precisa delas, inclusive um usuário e senha embutidos.
@@ -116,8 +116,8 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 | Código | Situação |
 |---|---|
 | 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo depois de sucesso ou outra coleta em andamento |
-| 1 | chave ausente, inválida, recusada ou cofre indisponível (`auth_error`), outra falha na coleta, consulta pulada depois de uma falha ou estado do METREO inacessível |
-| 2 | opção desconhecida |
+| 1 | chave ausente, inválida, recusada ou cofre indisponível (`auth_error`), outra falha na coleta, consulta pulada depois de uma falha, `snapshot.json` corrompido (preservado) ou estado do METREO inacessível |
+| 2 | erro de uso (opção desconhecida, valor ausente, ação ausente) |
 | 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
 
 **O que nunca é exposto:** a chave não vai para arquivos do METREO, `argv`, stdout, stderr, snapshot nem para o ambiente de subprocessos. Os subprocessos são o `secret-tool` e a sonda (um processo Python do próprio METREO, que só verifica se o item existe no cofre e não lê nem recebe a chave). Os dois recebem só `PATH`, `HOME`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `LANG` e `LC_ALL`, e a chave vai só para o `secret-tool`, pelo stdin, no `key set`.

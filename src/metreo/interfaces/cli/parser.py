@@ -1,4 +1,4 @@
-"""`ArgumentParser` com a ajuda e os erros de uso em português (SPEC-5, "Ajuda e erros de uso").
+"""`ArgumentParser` com a ajuda e os erros de uso em português (issue #41).
 
 Nenhuma mensagem de erro repete o que foi digitado: um argumento ou o nome de uma opção
 desconhecida podem conter uma chave. Do texto original do `argparse` só são aproveitados
