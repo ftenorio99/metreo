@@ -216,7 +216,7 @@ def test_number_keys_focus_and_scroll_to_cards() -> None:
     async def steps(pilot) -> None:
         app = world.app
         scroll = app.query_one("#scroll", VerticalScroll)
-        assert footer(app).strip() == "r atualizar · 1-4 focar · ? ajuda · q sair"
+        assert footer(app).strip() == "r atualizar · 1-4 focar · a alertas · ? ajuda · q sair"
         for number, harness in enumerate(Harness, start=1):
             await pilot.press(str(number))
             await pilot.pause()
@@ -228,7 +228,8 @@ def test_number_keys_focus_and_scroll_to_cards() -> None:
         assert scroll.scroll_y > 0
         await pilot.press("1")
         await pilot.pause()
-        assert scroll.scroll_y == 0
+        # O primeiro cartão fica no topo, logo abaixo do bloco de alertas.
+        assert card(app, Harness.CLAUDE_CODE).region.y == scroll.region.y
         for key in ("down", "pagedown"):
             before = scroll.scroll_target_y
             await pilot.press(key)

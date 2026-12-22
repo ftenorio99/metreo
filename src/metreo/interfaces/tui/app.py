@@ -24,12 +24,15 @@ from metreo.storage.provider_health import HealthRead
 from metreo.storage.provider_health import read_all as read_health
 from metreo.storage.snapshots import SnapshotRead, read_all
 
+from .alerts import AlertReader, Reading, block_content, load, screen_content
 from .cards import card_text
 from .collection import COMMANDS, Collections
 
 CYCLE_SECONDS = 60.0
 READ_SECONDS = 15.0
 HEALTH_SECONDS = 180.0
+# Ler os alertas pode executar o `secret-tool`, e eles só mudam numa avaliação.
+ALERTS_SECONDS = 60.0
 TICK_SECONDS = 0.2
 # As quatro políticas têm a mesma idade máxima.
 _MAX_AGE_SECONDS = max(p.max_age for p in DEFAULT_POLICIES.values()).total_seconds()
@@ -37,8 +40,9 @@ _MAX_AGE_SECONDS = max(p.max_age for p in DEFAULT_POLICIES.values()).total_secon
 TWO_COLUMNS_FROM = 104
 SHORT_BAR_UP_TO = 48
 
-KEYS_HINT = "r atualizar · 1-4 focar · ? ajuda · q sair"
+KEYS_HINT = "r atualizar · 1-4 focar · a alertas · ? ajuda · q sair"
 HELP_HINT = "? ou Esc voltar · q sair"
+ALERTS_HINT = "a ou Esc voltar · q sair"
 CLOSING = "encerrando coletas…"
 _SIGNAL_CODES = {signal.SIGINT: 0, signal.SIGTERM: 143, signal.SIGHUP: 129}
 
@@ -55,6 +59,7 @@ HELP_TEXT = f"""\
 Teclas
   r              coleta agora, sem forçar
   1 a 4          foca o cartão e rola até ele
+  a              abre e fecha os alertas
   setas          rolam o conteúdo
   PgUp, PgDn     rolam uma página
   ?              abre e fecha esta ajuda
@@ -128,6 +133,37 @@ class HelpScreen(Screen[None]):
         self.query_one("#help").focus()
 
 
+class AlertsScreen(Screen[None]):
+    """Alertas ativos e eventos das últimas 24 h."""
+
+    CSS = """
+    #alerts-view { height: 1fr; overflow-y: scroll; scrollbar-size-vertical: 1; padding: 0 1; }
+    #alerts-view:focus { background-tint: transparent; }
+    #alerts-footer { dock: bottom; height: auto; }
+    """
+    BINDINGS = [
+        Binding("a", "dismiss"),
+        Binding("escape", "dismiss"),
+    ]
+
+    def __init__(self, content: Content) -> None:
+        super().__init__()
+        self._content = content
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="alerts-view"):
+            yield Static(self._content, markup=False)
+        yield Static(ALERTS_HINT, id="alerts-footer", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#alerts-view").focus()
+
+    def show(self, content: Content) -> None:
+        self._content = content
+        if self.is_mounted:
+            self.query_one("#alerts-view Static", Static).update(content)
+
+
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -139,6 +175,7 @@ class MetreoApp(App[None]):
     CSS = """
     #scroll { height: 1fr; overflow-y: scroll; scrollbar-size-vertical: 1; }
     #scroll:focus { background-tint: transparent; }
+    #alerts { height: auto; padding: 0 1; }
     #cards { layout: grid; grid-size: 1; grid-rows: auto; height: auto; }
     .card { height: auto; padding: 0 1; border: round ansi_default; }
     .card.-focused { border: heavy ansi_default; }
@@ -147,6 +184,7 @@ class MetreoApp(App[None]):
     BINDINGS = [
         Binding("r", "refresh_now"),
         Binding("question_mark", "help"),
+        Binding("a", "alerts"),
         *(Binding(str(number), f"focus_card({number - 1})") for number in range(1, 5)),
         Binding("q", "quit"),
         Binding("ctrl+c", "quit", priority=True),
@@ -158,6 +196,7 @@ class MetreoApp(App[None]):
         collections: Collections,
         clock: Callable[[], datetime] = _utcnow,
         monotonic: Callable[[], float] = time.monotonic,
+        read_alerts: Callable[[], Reading] | None = None,
     ) -> None:
         super().__init__(ansi_color=True)
         self.collections = collections
@@ -166,7 +205,9 @@ class MetreoApp(App[None]):
         self._monotonic = monotonic
         self._reads: dict[Harness, SnapshotRead] = {}
         self._now = clock()
-        self._next_cycle = self._next_read = self._next_health = 0.0
+        self._next_cycle = self._next_read = self._next_health = self._next_alerts = 0.0
+        self._reader = AlertReader(read_alerts or (lambda: load(self._clock)))
+        self._alerts: Reading | None = None
         self._health: dict[Provider, HealthRead] = {}
         self._focused_card: int | None = None
         # `r` em andamento: `last_attempt_at` de cada harness na hora do pedido.
@@ -181,6 +222,7 @@ class MetreoApp(App[None]):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="scroll"):
+            yield Static(block_content(None), id="alerts", markup=False)
             with Container(id="cards"):
                 for harness in Harness:
                     yield Static(id=harness.value, classes="card", markup=False)
@@ -197,8 +239,10 @@ class MetreoApp(App[None]):
         self._next_read = now + READ_SECONDS
         # O que está gravado aparece antes de qualquer coleta.
         self._read()
+        self._reader.request()
         self._cycle()
         self.collections.start_health()
+        self._next_alerts = now + ALERTS_SECONDS
         self._next_cycle = now + CYCLE_SECONDS
         self._next_health = now + HEALTH_SECONDS
         self.set_interval(TICK_SECONDS, self.tick)
@@ -210,7 +254,7 @@ class MetreoApp(App[None]):
     def tick(self) -> None:
         """Recolhe as coletas terminadas e dispara o que venceu."""
         if self._exit_code is not None:
-            if self.collections.settled:
+            if self._settled():
                 self.exit(return_code=self._exit_code)
             return
         done = self.collections.reap()
@@ -221,6 +265,15 @@ class MetreoApp(App[None]):
             self._next_read = now + READ_SECONDS
         if done or health_done or read_due:
             self._read(done)
+        reading = self._reader.reap()
+        if reading is not None:
+            self._alerts = reading
+            self._draw_alerts()
+        alerts_due = now >= self._next_alerts
+        if alerts_due:
+            self._next_alerts = now + ALERTS_SECONDS
+        if done or health_done or alerts_due:
+            self._reader.request()
         if now >= self._next_cycle:
             self._next_cycle = now + CYCLE_SECONDS
             self._cycle()
@@ -238,8 +291,21 @@ class MetreoApp(App[None]):
         self._requested = requested
 
     def action_help(self) -> None:
-        if self._exit_code is None:
+        if self._exit_code is None and self.screen is self._panel:
             self.push_screen(HelpScreen())
+
+    def action_alerts(self) -> None:
+        if self._exit_code is None and self.screen is self._panel:
+            self.push_screen(AlertsScreen(screen_content(self._alerts)))
+
+    def _draw_alerts(self) -> None:
+        self._panel.query_one("#alerts", Static).update(block_content(self._alerts))
+        if isinstance(self.screen, AlertsScreen):
+            self.screen.show(screen_content(self._alerts))
+
+    def _settled(self) -> bool:
+        """As coletas e a leitura dos alertas terminaram, ou o prazo delas acabou."""
+        return self.collections.settled and (not self._reader.busy or self.collections.expired)
 
     def action_focus_card(self, index: int) -> None:
         if self.screen is not self._panel:
@@ -257,8 +323,9 @@ class MetreoApp(App[None]):
         if self._exit_code is not None:
             return
         self._exit_code = code
+        self._reader.stop()
         self.collections.terminate()
-        if self.collections.settled:
+        if self._settled():
             self.exit(return_code=code)
         else:
             # O aviso de encerramento é do painel.

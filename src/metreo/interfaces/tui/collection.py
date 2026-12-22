@@ -98,12 +98,16 @@ class Collections:
             self._health.terminate()
 
     @property
+    def expired(self) -> bool:
+        """O prazo dado por `terminate` acabou."""
+        return self._deadline is not None and self._monotonic() >= self._deadline
+
+    @property
     def settled(self) -> bool:
         """Depois de `terminate`: não há mais o que esperar."""
         self.reap()
         self.reap_health()
-        expired = self._deadline is not None and self._monotonic() >= self._deadline
-        return (not self._running and self._health is None) or expired
+        return (not self._running and self._health is None) or self.expired
 
     def wait(self) -> None:
         """Encerra e espera, no total, até o prazo de `terminate`."""
