@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from metreo import __version__
 from metreo.interfaces.cli import antigravity, claude, codex, opencode_go
+from metreo.interfaces.cli.parser import ArgumentParser
 
 _EXAMPLES = """\
 Exemplos:
@@ -17,12 +18,10 @@ Exemplos:
 
 def build_parser() -> argparse.ArgumentParser:
     """Cria o parser de argumentos da CLI."""
-    parser = argparse.ArgumentParser(
+    parser = ArgumentParser(
         prog="metreo",
         description="METREO — AI Resource Intelligence",
         epilog=_EXAMPLES,
-        # Preserva as quebras de linha do bloco de exemplos.
-        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--version",
@@ -89,17 +88,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return claude.uninstall()
         if args.action == "statusline":
             return claude.statusline(args.config_dir, args.state_dir)
-        parser = args.help_parser
 
-    if args.command == "codex":
-        if args.action == "collect":
-            return codex.collect(args.codex, args.force)
-        parser = args.help_parser
+    if args.command == "codex" and args.action == "collect":
+        return codex.collect(args.codex, args.force)
 
-    if args.command == "antigravity":
-        if args.action == "collect":
-            return antigravity.collect(args.agy, args.force)
-        parser = args.help_parser
+    if args.command == "antigravity" and args.action == "collect":
+        return antigravity.collect(args.agy, args.force)
 
     if args.command == "opencode-go":
         if args.action == "collect":
@@ -111,8 +105,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return opencode_go.key_clear()
             if args.key_action == "status":
                 return opencode_go.key_status()
-        parser = args.help_parser
 
-    # Sem um comando a executar, exibe a ajuda em stdout.
-    parser.print_help()
-    return 0
+    # Sem comando nenhum, exibe a ajuda em stdout.
+    if args.command is None:
+        parser.print_help()
+        return 0
+
+    # Comando sem ação é erro de uso.
+    try:
+        args.help_parser.error(args.help_parser.missing_action)
+    except SystemExit as exc:
+        return int(exc.code)
