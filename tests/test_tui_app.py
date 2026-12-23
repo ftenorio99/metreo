@@ -311,8 +311,8 @@ def test_quit_from_the_help_screen_shows_the_closing_notice() -> None:
     scenario(world, steps)
 
 
-def test_colors_are_only_ansi_and_cover_the_symbol_and_label(state) -> None:
-    """Issue #12, CA4: a cor reforça o texto."""
+def test_colors_are_only_ansi_and_cover_only_the_symbol(state) -> None:
+    """Issue #12, CA4, e issue #51, CA1 e CA3: a cor reforça o símbolo."""
     store(state, Harness.CODEX_CLI)
     world = World()
 
@@ -323,9 +323,9 @@ def test_colors_are_only_ansi_and_cover_the_symbol_and_label(state) -> None:
             for span in content.spans
             if span.style != "bold"
         }
-        ideal = next(text for text in colored if text.startswith(("▲", "=", "▼")))
+        ideal = next(text for text in colored if text in {"▲", "=", "▼"})
         assert colored.pop(ideal) in {"ansi_green", "ansi_yellow"}
-        assert colored == {"● ok": "ansi_green"}
+        assert colored == {"●": "ansi_green"}
 
     scenario(world, steps)
 
@@ -339,7 +339,7 @@ def colored_spans(content) -> list[tuple[str, str]]:
 
 
 def test_symbols_inside_incident_titles_get_no_color(state) -> None:
-    """Issue #55, CA1: só o símbolo do cartão colore, nunca o que está no título."""
+    """Issue #55, CA1, e issue #51, CA2: só o `◆` colore, nunca o título."""
     store(state, Harness.CODEX_CLI)
     world = World()
     titles = ("API down! Investigating", "Falha? Investigando")
@@ -347,23 +347,30 @@ def test_symbols_inside_incident_titles_get_no_color(state) -> None:
     store_health(state, health(HealthState.DEGRADED, *incidents, now=world.now))
 
     async def steps(pilot) -> None:
-        colored = colored_spans(card(world.app, Harness.CODEX_CLI).render())
-        assert "ansi_red" not in [style for _, style in colored]
+        content = card(world.app, Harness.CODEX_CLI).render()
+        assert "ansi_red" not in [style for _, style in colored_spans(content)]
         for title in titles:
-            assert [(text, style) for text, style in colored if title[-6:] in text] == [
-                (f"◆ incidente: {title}", "ansi_yellow")
-            ]
+            line = f"◆ incidente: {title}"
+            start = content.plain.index(line)
+            assert [
+                (content.plain[span.start : span.end], span.style)
+                for span in content.spans
+                if span.style != "bold" and span.start < start + len(line) and span.end > start
+            ] == [("◆", "ansi_yellow")]
 
     scenario(world, steps)
 
 
 @pytest.mark.parametrize("prefix", ["", "  ", "97% · ", "  renova · "])
 def test_symbols_are_colored_where_the_card_puts_them(prefix) -> None:
-    """Issue #55, CA2: início da linha, linha recuada e depois de ` · `."""
-    for color, symbols in app_module._TONES.items():
+    """Issue #55, CA2, e issue #51, CA1 e CA3: só o símbolo, no tom dele, sem mudar o texto."""
+    tones = {"ansi_green": "●▲=", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖", None: "✓¿"}
+    for color, symbols in tones.items():
         for symbol in symbols:
-            content = app_module._toned(Content(f"título\n{prefix}{symbol} marca · fim"))
-            assert colored_spans(content) == [(f"{symbol} marca ", color)]
+            text = f"título\n{prefix}{symbol} marca · fim"
+            content = app_module._toned(Content(text))
+            assert content.plain == text
+            assert colored_spans(content) == ([] if color is None else [(symbol, color)])
 
 
 def check_layout(world, width: int) -> None:
