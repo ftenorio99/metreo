@@ -14,9 +14,10 @@ from textual.widgets import Static
 from metreo.core.alerts import ActiveAlert, AlertError, AlertKind, AlertView
 from metreo.core.provider_health import Provider, Severity
 from metreo.core.snapshot import Harness
+from metreo.intelligence.presentation import EVENTS_INCOMPLETE, NO_EVENTS
 from metreo.interfaces.cli import alerts as cli
 from metreo.interfaces.cli.main import main
-from metreo.interfaces.tui.alerts import AlertReader, Reading
+from metreo.interfaces.tui.alerts import AlertReader, Reading, screen_content
 from metreo.interfaces.tui.app import MetreoApp
 from metreo.storage import alerts, dedup, files
 from metreo.storage.snapshots import ReadError
@@ -176,12 +177,8 @@ def test_every_item_has_symbol_and_text_and_titles_stay_literal() -> None:
         assert [line.split(" ")[0] for line in lines] == ["!", "◆", "▼"]
         assert title in lines[1]
         assert "não confirmado pela leitura atual" in lines[1]
-        colored = [content.plain[span.start : span.end] for span in content.spans]
-        assert colored == [
-            "! alertas de franquia indisponíveis",
-            "◆ incidente",
-            "▼ déficit de ritmo",
-        ]
+        colored = [(content.plain[s.start : s.end], str(s.style)) for s in content.spans]
+        assert colored == [("!", "ansi_red"), ("◆", "ansi_yellow"), ("▼", "ansi_yellow")]
         drawn = "".join(screen_text(widget).split())
         for line in lines:
             assert "".join(line.split()) in drawn
@@ -222,6 +219,9 @@ def test_each_kind_has_its_own_symbol_and_text_on_the_screen() -> None:
         await pilot.press("a")
         await pilot.pause()
         widget = app.screen.query_one("#alerts-view Static", Static)
+        content = widget.render()
+        colored = [content.plain[s.start : s.end] for s in content.spans if str(s.style) != "bold"]
+        assert colored == ["◇", "◆", "●", "▼", "✖", "■"]  # o `✓` não tem cor
         lines = view_text(app).splitlines()
         shown = lines[lines.index("Eventos das últimas 24 h") + 1 :]
         assert [line.split(" · ")[0] for line in shown] == list(reversed(expected.values()))
@@ -394,12 +394,35 @@ def test_unexpected_read_error_keeps_the_panel_open() -> None:
 
     async def steps(pilot) -> None:
         await settle(world, pilot, lambda: block(world.app).strip() == "! alertas: erro interno")
+        content = world.app.query_one("#alerts", Static).render()
+        assert [content.plain[s.start : s.end] for s in content.spans] == ["!"]
         await pilot.press("a")
         await pilot.pause()
         assert view_text(world.app) == "! alertas: erro interno"
         assert world.app.return_code is None and not world.app.failed
 
     drive(world, steps)
+
+
+@pytest.mark.parametrize(
+    ("view", "pace_error", "last"),
+    [
+        (AlertView(quota_error=AlertError.LOCK_TIMEOUT), None, EVENTS_INCOMPLETE),
+        (AlertView(incident_error=AlertError.CORRUPT_STATE), None, EVENTS_INCOMPLETE),
+        (AlertView(), None, NO_EVENTS),
+        (AlertView(), ReadError.UNREADABLE, NO_EVENTS),
+        (
+            AlertView(events=(event(1),), quota_error=AlertError.LOCK_TIMEOUT),
+            None,
+            "✖ franquia crítica",
+        ),
+    ],
+)
+def test_screen_does_not_deny_events_it_could_not_read(view, pace_error, last) -> None:
+    """#60, CA2 e CA3."""
+    text = screen_content(Reading(view, pace_error)).plain
+    shown = text.split("Eventos das últimas 24 h\n")[1]
+    assert shown.startswith(last) and len(shown.splitlines()) == 1
 
 
 def document(capsys):

@@ -14,6 +14,7 @@ from metreo.core.alerts import INCIDENT_KINDS, ActiveAlert, AlertEvent, AlertKin
 from metreo.intelligence.alerts import evaluate_incidents, evaluate_quota
 from metreo.intelligence.presentation import (
     ALERT_ERROR_TEXTS,
+    EVENTS_INCOMPLETE,
     INCIDENTS_UNAVAILABLE,
     NO_ACTIVE_ALERTS,
     NO_EVENTS,
@@ -189,13 +190,16 @@ def _render_text(view: AlertView, pace_error: ReadError | None) -> str:
         lines.append(f"  {QUOTA_UNAVAILABLE}")
     if view.incident_error is not None:
         lines.append(f"  {INCIDENTS_UNAVAILABLE}")
+    if pace_error is not None:
+        lines.append(f"  {PACE_UNAVAILABLE}")
     lines.extend(f"  {' · '.join(alert_pieces(a))}" for a in ordered_alerts(view.active))
     if not view.active and not (view.quota_error or view.incident_error or pace_error):
         lines.append(f"  {NO_ACTIVE_ALERTS}")
     lines += ["", "Eventos das últimas 24 h"]
     lines.extend(f"  {' · '.join(event_pieces(e))}" for e in reversed(view.events))
     if not view.events:
-        lines.append(f"  {NO_EVENTS}")
+        unread = view.quota_error or view.incident_error
+        lines.append(f"  {EVENTS_INCOMPLETE if unread else NO_EVENTS}")
     return "\n".join(lines)
 
 
