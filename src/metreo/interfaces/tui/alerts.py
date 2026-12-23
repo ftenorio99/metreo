@@ -14,6 +14,7 @@ from textual.content import Content
 from metreo.core.alerts import AlertKind, AlertView
 from metreo.intelligence.presentation import (
     ALERT_ERROR_TEXTS,
+    EVENTS_INCOMPLETE,
     INCIDENTS_UNAVAILABLE,
     NO_ACTIVE_ALERTS,
     NO_EVENTS,
@@ -102,16 +103,15 @@ class AlertReader:
             self._result = Reading()
 
 
-def _line(text: str, head: str) -> Content:
-    """Colore só `head`, o começo da linha: um título de incidente nunca recebe cor."""
+def _line(text: str) -> Content:
+    """Colore só o símbolo, o primeiro caractere: o texto fica na cor normal."""
     content = Content(text)
     color = _COLORS.get(text[0])
-    return content if color is None else content.stylize(color, 0, len(head))
+    return content if color is None else content.stylize(color, 0, 1)
 
 
 def _item(kind: AlertKind, pieces: list[str]) -> Content:
-    head = f"{_SYMBOLS[kind]} {pieces[0]}"
-    return _line(" · ".join([head, *pieces[1:]]), head)
+    return _line(f"{_SYMBOLS[kind]} {' · '.join(pieces)}")
 
 
 def _error_lines(reading: Reading) -> list[Content]:
@@ -124,8 +124,7 @@ def _error_lines(reading: Reading) -> list[Content]:
     lines = []
     for domain, error in errors:
         if error is not None:
-            head = f"! {domain}"
-            lines.append(_line(f"{head}: {ALERT_ERROR_TEXTS[error]}", head))
+            lines.append(_line(f"! {domain}: {ALERT_ERROR_TEXTS[error]}"))
     return lines
 
 
@@ -146,7 +145,7 @@ def block_content(reading: Reading | None) -> Content:
     if reading is None:
         lines = [Content(READING)]
     elif reading.view is None:
-        lines = [_line(INTERNAL_ERROR, INTERNAL_ERROR)]
+        lines = [_line(INTERNAL_ERROR)]
     else:
         lines = _active_lines(reading, BLOCK_LIMIT)
     return Content("\n").join(lines)
@@ -159,5 +158,7 @@ def screen_content(reading: Reading | None) -> Content:
     events = [_item(e.kind, event_pieces(e)) for e in reversed(reading.view.events)]
     lines = [Content.styled("Alertas ativos", "bold"), *_active_lines(reading, None)]
     lines += [Content(""), Content.styled("Eventos das últimas 24 h", "bold")]
-    lines += events or [Content(NO_EVENTS)]
+    # Sem ler um domínio, a falta de eventos não quer dizer que não houve nenhum.
+    unread = reading.view.quota_error or reading.view.incident_error
+    lines += events or [Content(EVENTS_INCOMPLETE if unread else NO_EVENTS)]
     return Content("\n").join(lines)

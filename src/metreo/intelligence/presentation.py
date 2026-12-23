@@ -143,6 +143,7 @@ def provider_entries(
 NOT_CONFIRMED = "não confirmado pela leitura atual"
 NO_ACTIVE_ALERTS = "nenhum alerta ativo"
 NO_EVENTS = "nenhum evento nas últimas 24 h"
+EVENTS_INCOMPLETE = "os eventos podem estar incompletos"
 QUOTA_UNAVAILABLE = "alertas de franquia indisponíveis"
 INCIDENTS_UNAVAILABLE = "alertas de incidente indisponíveis"
 PACE_UNAVAILABLE = "limiar de ritmo indisponível"

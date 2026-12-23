@@ -402,7 +402,13 @@ def test_ca16_state_directory_unusable(env):
     code, out, err = env.run("--force")
     assert (code, out) == (1, "")
     # Com o estado inacessível, a avaliação dos alertas também avisa (#17, CA2).
-    assert err.startswith("codex: não foi possível acessar o estado do METREO\nalertas: ")
+    assert err == (
+        "codex: não foi possível acessar o estado do METREO\n"
+        "alertas: limiar de ritmo ignorado (unreadable); "
+        'veja "Recuperação de estado local" no README\n'
+        "alertas: franquias não avaliados (unreadable)\n"
+        "alertas: incidentes não avaliados (unreadable)\n"
+    )
 
 
 def test_ca16_unknown_option():

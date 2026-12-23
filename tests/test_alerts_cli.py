@@ -418,13 +418,42 @@ def test_partial_failure_shows_the_rest_and_exits_1(state, capsys, damaged, line
     assert "nenhum alerta ativo" not in out
     assert "Eventos das últimas 24 h" in out
     assert line in err
-    assert (line in out) is (damaged != "settings.json")
+    active = out.split("Eventos das últimas 24 h")[0].splitlines()
+    assert active[0] == "Alertas ativos" and f"  {line}" in active
+    assert any("franquia crítica" in found for found in active) is (damaged != "quota.json")
     code, out, err = run(capsys, "alerts", "--json")
     assert code == 1
     found = json.loads(out)
     errors = [found["quota_error"], found["incident_error"], found["pace"]["error"]]
     assert errors.count("corrupt_state") == 1
     assert line in err
+
+
+def test_pace_error_without_alerts_is_said_on_stdout(state, capsys):
+    """#60, CA3 e CA4."""
+    assert cli.after_collect(0) == 0
+    (state / "alerts").mkdir(parents=True, exist_ok=True)
+    (state / "alerts" / "settings.json").write_text("{broken")
+    code, out, err = run(capsys, "alerts")
+    assert code == 1
+    assert out == (
+        "Alertas ativos\n  limiar de ritmo indisponível\n\n"
+        "Eventos das últimas 24 h\n  nenhum evento nas últimas 24 h\n"
+    )
+    assert "limiar de ritmo indisponível" in err
+
+
+@pytest.mark.parametrize("domain", ["quota_error", "incident_error"])
+def test_text_does_not_deny_events_it_could_not_read(monkeypatch, capsys, domain):
+    """#60, CA2 e CA3."""
+    view = AlertView(**{domain: AlertError.LOCK_TIMEOUT})
+    code, out, _ = show(monkeypatch, capsys, view)
+    assert code == 1
+    assert out.endswith("Eventos das últimas 24 h\n  os eventos podem estar incompletos\n")
+    view = AlertView(events=(event(1),), **{domain: AlertError.LOCK_TIMEOUT})
+    _, out, _ = show(monkeypatch, capsys, view)
+    assert "franquia crítica" in out
+    assert "nenhum evento" not in out and "incompletos" not in out
 
 
 def test_unexpected_error_hides_the_exception(monkeypatch, capsys):
