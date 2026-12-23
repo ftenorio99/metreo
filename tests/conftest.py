@@ -1,11 +1,46 @@
 """Ambiente temporário: nenhum teste toca nas configurações reais (SPEC-5, CA16)."""
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from metreo.interfaces.cli.main import main
+
+# Chave sintética dos alertas: já presente, para os processos de teste não a criarem.
+FAKE_KEY = "5a" * 32
+
+
+@pytest.fixture(scope="session")
+def fake_vault_dir(tmp_path_factory) -> Path:
+    """`secret-tool` falso: só conhece a chave do histórico; o resto é cofre indisponível."""
+    directory = tmp_path_factory.mktemp("vault")
+    tool = directory / "secret-tool"
+    tool.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if 'history-hmac-v1' not in sys.argv:\n"
+        "    sys.exit('cofre falso')\n"
+        "if sys.argv[1] == 'lookup':\n"
+        f"    print({FAKE_KEY!r})\n"
+    )
+    tool.chmod(0o755)
+    return directory
+
+
+@pytest.fixture(autouse=True)
+def fake_vault(fake_vault_dir, monkeypatch) -> Path:
+    """Nenhum teste alcança o cofre da máquina, nem pelos processos que abrir (#17, CA22).
+
+    O `secret-tool` falso vai à frente no `PATH`, e o D-Bus aponta para um socket que não
+    existe, o que também barra a sonda pela libsecret.
+    """
+    monkeypatch.setenv("PATH", f"{fake_vault_dir}:{os.environ.get('PATH', os.defpath)}")
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={fake_vault_dir}/no-bus")
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    return fake_vault_dir
 
 
 class Sandbox:

@@ -106,8 +106,14 @@ def test_view_attaches_current_identities_and_incident():
     assert {(item.identity, item.incident) for item in (*active, *events)} == {(None, None)}
 
 
+def test_view_keeps_an_expired_series_whose_source_stopped_sending_the_reset():
+    """Issue #17, CA24."""
+    active, _ = build_view((replace(SERIES, reset_missing=True), PaceSetting()), RESET)
+    assert [alert.kind for alert in active] == [AlertKind.QUOTA_CRITICAL, AlertKind.PACE_DEFICIT]
+
+
 def test_records_round_trip():
-    for record in EVERYTHING:
+    for record in (*EVERYTHING, replace(SERIES, reset_missing=True)):
         assert from_entry(to_entry(record)) == record
 
 
@@ -119,6 +125,7 @@ def test_records_round_trip():
         to_entry(SERIES) | {"extra": 1},
         to_entry(SERIES) | {"limit_group": "default"},
         to_entry(SERIES) | {"critical_fired": 1},
+        to_entry(SERIES) | {"reset_missing": None},
         to_entry(SERIES) | {"seen_at": "2026-12-07T15:00:00"},
         to_entry(ACCOUNT) | {"account": "pessoa@example.com"},
         to_entry(INCIDENT_EVENT) | {"incident_id": None},

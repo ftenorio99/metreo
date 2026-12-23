@@ -17,6 +17,7 @@ Fundação do marco M1 em construção (Python 3.14 + `uv`, fronteira lógica en
   - [ADR 0003 — Contrato de snapshot versionado](docs/adr/0003-contrato-de-snapshot.md)
   - [ADR 0004 — Persistência de histórico e deduplicação](docs/adr/0004-persistencia-historico-alertas.md) (status "proposto")
   - [ADR 0005 — Estado do motor de alertas](docs/adr/0005-estado-do-motor-de-alertas.md) (status "proposto")
+  - [ADR 0006 — Avaliação e configuração dos alertas](docs/adr/0006-avaliacao-e-configuracao-dos-alertas.md) (status "proposto")
 
 ## Como executar os comandos
 
@@ -59,7 +60,7 @@ uv run metreo codex collect --force                        # ignora o intervalo 
 
 Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha, ou de o Codex não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de corrigir o `--codex`. Num ambiente sem o `node` do `fnm` ou do `nvm` no `PATH` (cron, serviço), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
 
-**O que é gravado:** só `$XDG_STATE_HOME/metreo/codex_cli/snapshot.json` (sem a variável, `~/.local/state/metreo/codex_cli/`), com as séries de franquia e um pseudônimo da conta: `acct-` seguido de 16 dígitos do SHA-256 do `accountId`. O `accountId` em si nunca é gravado. Uma falha preserva a última leitura válida, marcada como indisponível. O METREO não gerencia contas.
+**O que é gravado:** só `$XDG_STATE_HOME/metreo/codex_cli/snapshot.json` (sem a variável, `~/.local/state/metreo/codex_cli/`), com as séries de franquia e um pseudônimo da conta: `acct-` seguido de 16 dígitos do SHA-256 do `accountId`. O `accountId` em si nunca é gravado. Uma falha preserva a última leitura válida, marcada como indisponível. O METREO não gerencia contas. A coleta também [avalia os alertas](#alertas), que ficam em `alerts/`.
 
 **Códigos de saída:**
 
@@ -86,7 +87,7 @@ uv run metreo antigravity collect --force                    # ignora o interval
 
 Cada execução faz no máximo uma consulta, com limite de 30 s. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de sucesso não imprime nada e sai com 0. O pulo depois de uma falha, ou de o `agy` não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de fazer o login.
 
-**O que é gravado:** a leitura vai para `antigravity/snapshot.json` sob o diretório de estado (`$XDG_STATE_HOME/metreo/`; sem a variável, `~/.local/state/metreo/`), com as séries de franquia e sem identificação da conta. Uma falha preserva a última leitura válida, marcada como indisponível.
+**O que é gravado:** a leitura vai para `antigravity/snapshot.json` sob o diretório de estado (`$XDG_STATE_HOME/metreo/`; sem a variável, `~/.local/state/metreo/`), com as séries de franquia e sem identificação da conta. Uma falha preserva a última leitura válida, marcada como indisponível. A coleta também [avalia os alertas](#alertas), que ficam em `alerts/`.
 
 **Códigos de saída:**
 
@@ -123,7 +124,7 @@ secret-tool lookup application fabrica-monitor provider opencode-go | uv run met
 
 Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de configurar a chave. A consulta usa só `https://opencode.ai/inference/go/v1/usage`, nunca segue redirecionamentos e respeita as variáveis de proxy do ambiente.
 
-**O que é gravado:** só `$XDG_STATE_HOME/metreo/opencode_go/snapshot.json` (sem a variável, `~/.local/state/metreo/opencode_go/`), com as janelas de 5 h, 7 dias e mensal. A resposta não identifica a conta, e nada é derivado da chave. Uma falha preserva a última leitura válida, marcada como indisponível.
+**O que é gravado:** só `$XDG_STATE_HOME/metreo/opencode_go/snapshot.json` (sem a variável, `~/.local/state/metreo/opencode_go/`), com as janelas de 5 h, 7 dias e mensal. A resposta não identifica a conta, e nada é derivado da chave. Uma falha preserva a última leitura válida, marcada como indisponível. A coleta também [avalia os alertas](#alertas), que ficam em `alerts/`.
 
 **Códigos de saída de `collect`:**
 
@@ -138,7 +139,7 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 
 ## Saúde pública dos provedores
 
-`metreo health collect` consulta as páginas de status oficiais dos provedores, sem API key nem tokens, e grava o resultado no estado local. É a saúde do **provedor**: não se confunde com a falha de um coletor nem com o bloqueio por franquia, e nenhum snapshot de franquia é lido ou alterado. O [`metreo status`](#consulta-do-estado) exibe o estado gravado sem consultar nada; a [TUI](#painel-no-terminal-tui) roda a consulta sozinha e o exibe.
+`metreo health collect` consulta as páginas de status oficiais dos provedores, sem API key nem tokens, e grava o resultado no estado local. É a saúde do **provedor**: não se confunde com a falha de um coletor nem com o bloqueio por franquia, e a consulta em si não lê nem altera snapshot de franquia. O [`metreo status`](#consulta-do-estado) exibe o estado gravado sem consultar nada; a [TUI](#painel-no-terminal-tui) roda a consulta sozinha e o exibe.
 
 ```bash
 uv run metreo health collect                       # todos os provedores com fonte, em paralelo
@@ -159,7 +160,7 @@ O Antigravity fica sem fonte porque não há página oficial de status do produt
 
 **Rede:** só `GET` por HTTPS, sem credenciais, sem seguir redirecionamentos, com respostas de até 1 MiB, 5 s por operação de rede e 10 s por requisição. A resolução de DNS do sistema pode passar desses prazos. As variáveis de proxy do ambiente são respeitadas. A consulta revela ao provedor o seu IP e a versão do METREO.
 
-**O que é gravado:** `$XDG_STATE_HOME/metreo/provider_health/<provedor>/health.json` (sem a variável, `~/.local/state/metreo/...`). Uma falha registra o motivo e preserva o estado e os incidentes da última leitura válida.
+**O que é gravado:** `$XDG_STATE_HOME/metreo/provider_health/<provedor>/health.json` (sem a variável, `~/.local/state/metreo/...`). Uma falha registra o motivo e preserva o estado e os incidentes da última leitura válida. Ao terminar, o comando também [avalia os alertas](#alertas): essa avaliação lê os snapshots de franquia dos quatro harnesses e grava em `alerts/`.
 
 **Códigos de saída:**
 
@@ -243,6 +244,53 @@ set -g status-right '#(/caminho/do/metreo/.venv/bin/metreo status --tmux)'
 
 O `|| :` é necessário porque o Claude Code apaga a linha quando o comando sai com código diferente de zero. O METREO não altera o `tmux.conf` nem escreve esse comando por você.
 
+## Alertas
+
+`metreo alerts` mostra os alertas ativos (bloqueio, franquia crítica, incidente de provedor e déficit de ritmo) e os eventos das últimas 24 h, do mais recente ao mais antigo, no horário local. Ele só lê o que a última avaliação deixou: não coleta, não avalia e não grava os arquivos de alerta. Pode consultar o cofre de segredos.
+
+```bash
+uv run metreo alerts                     # texto
+uv run metreo alerts --json              # um documento JSON
+uv run metreo alerts pace                # situação do alerta de ritmo
+uv run metreo alerts pace --deficit 10   # liga, com déficit do ICS a partir de 10 pp
+uv run metreo alerts pace --off          # desliga
+```
+
+**Quem avalia:** `codex collect`, `antigravity collect`, `opencode-go collect` e `health collect`, ao terminar com código 0 ou 1, inclusive quando a coleta falhou, foi pulada ou já havia outra em andamento. A TUI roda essas coletas e por isso também mantém os alertas em dia. A captura da statusline do Claude Code **não** avalia: se nada além do Claude Code rodar, os alertas dele só mudam quando alguém executar uma coleta (por exemplo, `metreo health collect`) ou abrir a TUI. O motor não informa quando foi a última avaliação: antes da primeira, aparece `nenhum alerta ativo`.
+
+Uma falha da avaliação não muda o código de saída da coleta: cada domínio com erro gera uma linha no stderr, `alertas: <domínio> não avaliados (<código>)`. Sem cofre de segredos (SSH, cron), cada coleta com franquias imprime esse aviso, o que no cron pode gerar e-mails. A primeira avaliação com franquias cria no cofre a chave do histórico, se ainda não existir; uma coleta pode demorar até 5 s a mais por espera de trava ou consulta ao cofre, e até 30 s na gravação da chave.
+
+**Ritmo:** desligado por padrão. O limiar é o déficit do ICS em pontos percentuais, maior que 1 e no máximo 100, com ponto decimal na linha de comando. Ele é gravado em `alerts/settings.json` e vale para as coletas seguintes; `--deficit` e `--off` já avaliam os alertas. Uma avaliação que já tinha lido o limiar antigo pode terminar logo depois; a coleta seguinte corrige.
+
+**Não confirmado:** o alerta continua ativo, mas os dados atuais não permitem confirmá-lo. Quando o horário de renovação vence e a fonte passa a não informar outro, a franquia crítica volta a aparecer com a próxima leitura válida, e o alerta de ritmo que já estava ativo aparece como não confirmado até a próxima renovação confirmada ou `pace --off`.
+
+**Códigos de saída:**
+
+| Código | Situação |
+|---|---|
+| 0 | consulta feita, com ou sem alertas; `pace` concluído |
+| 1 | um domínio ou o limiar não pôde ser lido (o resto é exibido e o stderr explica), limiar não gravado ou erro interno |
+| 2 | erro de uso ou limiar inválido |
+| 129, 130, 143 | avaliação interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` (em `alerts`, só `Ctrl+C` sai com 130) |
+
+**Formato do `--json`:**
+
+```json
+{
+  "format_version": 1,
+  "generated_at": "2026-12-22T12:00:00.000000Z",
+  "active": [
+    {"kind": "quota_critical", "current": true, "harness": "codex_cli", "account": null, "limit_group": "default", "window": "5h", "resets_at": "2026-12-22T15:00:00.000000Z", "provider": null, "incident": null}
+  ],
+  "events": [],
+  "quota_error": null,
+  "incident_error": null,
+  "pace": {"deficit_threshold": null, "error": null}
+}
+```
+
+`active` segue a ordem do texto. `events` vem em ordem cronológica, com os mesmos campos, sem `current` e com `id` e `at`. `incident` só existe nos alertas de incidente, com `id`, `severity`, `title`, `scope`, `started_at`, `resolved_at` e `link`; o que não se conhece é `null`. `quota_error` e `incident_error` são `null`, `key_unavailable`, `corrupt_state`, `lock_timeout`, `storage_limit` ou `unreadable`; `pace.error` é `null`, `corrupt_state` ou `unreadable`. `account` é o pseudônimo da conta e só aparece no JSON.
+
 ## Painel no terminal (TUI)
 
 Cada janela mostra também o [ICS](#ritmo-sustentável-ics), e cada cartão, a [saúde do provedor](#saúde-do-provedor-e-coincidências).
@@ -258,12 +306,15 @@ uv run metreo tui
 | `r` | coleta agora, sem `--force` |
 | `1` a `4` | foca o cartão e rola até ele |
 | setas, `PgUp`, `PgDn` | rolam o conteúdo |
+| `a` | abre os alertas ativos e os eventos das últimas 24 h; `a` ou `Esc` volta |
 | `?` | abre a ajuda, com os atalhos e os limites de coleta; `?` ou `Esc` volta |
 | `q` ou `Ctrl+C` | sai |
 
 **Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. O Claude Code continua passivo: a leitura dele vem da statusline. Ao abrir, a cada 180 s e a cada `r`, o painel roda também `health collect`, sem `--force` (mínimo de 120 s entre consultas a um provedor). A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
 
 Abra o painel num shell em que `codex` e `agy` estejam no `PATH` (com `fnm` ou `nvm`, o do seu shell interativo). Sem isso, a coleta marca o harness como ausente, mesmo que uma leitura anterior tenha sido feita com `--codex` ou `--agy`; o valor é preservado, mas aparece como indisponível.
+
+Acima dos cartões, um bloco mostra até 5 [alertas](#alertas) ativos, cada um com símbolo e texto, e os erros de leitura. O painel lê os alertas ao abrir, ao fim de cada coleta ou consulta de saúde e a cada 60 s, sem travar a interface.
 
 Com 104 colunas ou mais, os cartões ficam em 2 colunas. Ao sair, as coletas em andamento recebem `SIGTERM` e o painel as espera por até 6 s.
 
@@ -310,6 +361,11 @@ informa `key_unavailable`, não toca no arquivo e continua avaliando os incident
 trocar uma chave perdida, mova também `alerts/quota.json`, junto com os `history.json` e o
 `history-key.json`.
 
+O limiar do alerta de ritmo fica em `alerts/settings.json`. Se ele estiver corrompido, for de
+outra versão ou tiver um valor fora da faixa, é preservado: `metreo alerts pace` falha e as
+coletas avaliam os demais alertas sem limiar. Mova o arquivo para fora do diretório de estado
+e ligue o alerta de novo com `metreo alerts pace --deficit`.
+
 ## Estrutura inicial
 
 ```text
@@ -339,6 +395,7 @@ src/metreo/
 │   ├── provider_status.py   # Páginas de status dos provedores
 │   └── secret_store.py      # Reexport do adaptador do Secret Service
 ├── storage/                 # Camada de persistência e coordenação local
+│   ├── alert_settings.py    # Limiar do alerta de ritmo
 │   ├── alerts.py            # Estado compartilhado do motor de alertas
 │   ├── dedup.py             # Deduplicação
 │   ├── files.py             # Diretório de estado, travas e escrita atômica
@@ -351,12 +408,13 @@ src/metreo/
 ├── intelligence/            # Camada de inteligência operacional
 │   ├── alerts.py            # Motor de alertas
 │   ├── coincidence.py       # Coincidência entre sinais locais e incidentes
-│   ├── presentation.py      # Textos do ICS e da saúde comuns ao `status` e à TUI
+│   ├── presentation.py      # Textos do ICS, da saúde e dos alertas comuns à CLI e à TUI
 │   └── sustainable_index.py # Índice de Consumo Sustentável (ICS)
 └── interfaces/              # Agregador neutro de superfícies (headless)
     ├── cli/                 # Interface de linha de comando (`metreo`)
     │   ├── main.py          # Entrada e subcomandos
     │   ├── parser.py        # Ajuda e erros de uso em português
+    │   ├── alerts.py        # `alerts`, `alerts pace` e avaliação ao fim das coletas
     │   ├── antigravity.py   # `antigravity collect`
     │   ├── claude.py        # `claude install` e `uninstall`
     │   ├── codex.py         # `codex collect`
@@ -365,6 +423,7 @@ src/metreo/
     │   └── status.py        # `status`
     ├── tui/                 # Painel no terminal (`metreo tui`)
     │   ├── __main__.py      # Entrada, checagem do terminal e código de saída
+    │   ├── alerts.py        # Leitura e textos dos alertas
     │   ├── app.py           # App Textual: teclas, temporizadores e layout
     │   ├── cards.py         # Texto do cartão de cada harness
     │   └── collection.py    # Subprocessos de coleta e de consulta de saúde

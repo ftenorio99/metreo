@@ -6,7 +6,15 @@ import sys
 from collections.abc import Sequence
 
 from metreo import __version__
-from metreo.interfaces.cli import antigravity, claude, codex, health, opencode_go, status
+from metreo.interfaces.cli import (
+    alerts,
+    antigravity,
+    claude,
+    codex,
+    health,
+    opencode_go,
+    status,
+)
 from metreo.interfaces.cli.parser import ArgumentParser
 
 _EXAMPLES = """\
@@ -17,6 +25,7 @@ Exemplos:
   metreo opencode-go collect  coleta a franquia do OpenCode Go
   metreo health collect       consulta a saúde pública dos provedores
   metreo status               mostra a franquia já gravada, sem coletar
+  metreo alerts               mostra os alertas ativos e os eventos das últimas 24 h
   metreo tui                  abre o painel interativo no terminal
 """
 
@@ -96,6 +105,20 @@ def build_parser() -> argparse.ArgumentParser:
         formats.add_argument(
             f"--{name}", dest="format", action="store_const", const=name, help=help_text
         )
+    alerts_parser = commands.add_parser(
+        "alerts", help="alertas ativos e eventos das últimas 24 h, sem coletar"
+    )
+    alerts_parser.set_defaults(help_parser=alerts_parser)
+    alerts_parser.add_argument(
+        "--json", action="store_true", help="saída estruturada em um documento JSON"
+    )
+    alerts_actions = alerts_parser.add_subparsers(dest="action")
+    pace = alerts_actions.add_parser("pace", help="mostra, liga ou desliga o alerta de ritmo")
+    pace_options = pace.add_mutually_exclusive_group()
+    pace_options.add_argument(
+        "--deficit", metavar="PP", help="liga o alerta com este déficit do ICS, em pontos"
+    )
+    pace_options.add_argument("--off", action="store_true", help="desliga o alerta de ritmo")
     commands.add_parser("tui", help="painel interativo no terminal")
     return parser
 
@@ -112,6 +135,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "status":
         return status.status(args.format)
 
+    if args.command == "alerts":
+        if args.action is None:
+            return alerts.show("json" if args.json else None)
+        if not args.json:
+            return alerts.pace(args.deficit, args.off)
+        try:
+            args.help_parser.error("--json não vale com pace")
+        except SystemExit as exc:
+            return int(exc.code)
+
     if args.command == "tui":
         # A CLI não importa a TUI (ADR 0001): o processo é trocado, e só ele carrega o Textual.
         os.execv(sys.executable, [sys.executable, "-I", "-m", "metreo.interfaces.tui"])
@@ -125,17 +158,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             return claude.statusline(args.config_dir, args.state_dir)
 
     if args.command == "codex" and args.action == "collect":
-        return codex.collect(args.codex, args.force)
+        return alerts.after_collect(codex.collect(args.codex, args.force))
 
     if args.command == "antigravity" and args.action == "collect":
-        return antigravity.collect(args.agy, args.force)
+        return alerts.after_collect(antigravity.collect(args.agy, args.force))
 
     if args.command == "health" and args.action == "collect":
-        return health.collect(args.provider, args.force)
+        return alerts.after_collect(health.collect(args.provider, args.force))
 
     if args.command == "opencode-go":
         if args.action == "collect":
-            return opencode_go.collect(args.force)
+            return alerts.after_collect(opencode_go.collect(args.force))
         if args.action == "key":
             if args.key_action == "set":
                 return opencode_go.key_set()

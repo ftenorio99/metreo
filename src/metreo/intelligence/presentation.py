@@ -1,18 +1,28 @@
-"""Textos do ICS, dos incidentes e das coincidências, comuns ao `status` e à TUI.
+"""Textos do ICS, dos incidentes, das coincidências e dos alertas, comuns à CLI e à TUI.
 
 Cada linha é uma lista de pedaços, sem separador nem símbolo: cada interface põe os seus.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from metreo.core.presentation import FAILURE_TEXTS, format_decimal, format_local, health_texts
+from metreo.core.alerts import INCIDENT_KINDS, ActiveAlert, AlertError, AlertEvent, AlertKind
+from metreo.core.presentation import (
+    FAILURE_TEXTS,
+    HARNESS_NAMES,
+    PROVIDER_NAMES,
+    format_decimal,
+    format_local,
+    health_texts,
+)
 from metreo.core.provider_health import (
     HARNESS_PROVIDER,
     HealthState,
     ProviderHealth,
     ProviderIncident,
     Scope,
+    Severity,
     current_state,
 )
 from metreo.core.snapshot import CollectorSnapshot, Harness
@@ -126,3 +136,80 @@ def provider_entries(
         entries.append(ProviderEntry("more", [f"e mais {hidden} {noun}"]))
     entries.extend(ProviderEntry("coincidence", coincidence_pieces(c)) for c in coincidences)
     return entries
+
+
+# --- Alertas (issue #17) -----------------------------------------------------------------
+
+NOT_CONFIRMED = "não confirmado pela leitura atual"
+NO_ACTIVE_ALERTS = "nenhum alerta ativo"
+NO_EVENTS = "nenhum evento nas últimas 24 h"
+QUOTA_UNAVAILABLE = "alertas de franquia indisponíveis"
+INCIDENTS_UNAVAILABLE = "alertas de incidente indisponíveis"
+PACE_UNAVAILABLE = "limiar de ritmo indisponível"
+ALERT_TEXTS = {
+    AlertKind.BLOCKED: "bloqueio",
+    AlertKind.QUOTA_CRITICAL: "franquia crítica",
+    AlertKind.INCIDENT_OPENED: "incidente",
+    AlertKind.PACE_DEFICIT: "déficit de ritmo",
+}
+EVENT_TEXTS = ALERT_TEXTS | {
+    AlertKind.INCIDENT_OPENED: "incidente aberto",
+    AlertKind.INCIDENT_SEVERITY_CHANGED: "incidente mudou de severidade",
+    AlertKind.INCIDENT_RESOLVED: "incidente resolvido",
+    AlertKind.WINDOW_RENEWED: "janela renovada",
+}
+SEVERITY_TEXTS = {
+    Severity.CRITICAL: "severidade crítica",
+    Severity.MAJOR: "severidade alta",
+    Severity.MINOR: "severidade baixa",
+    Severity.NONE: "sem impacto",
+    Severity.UNKNOWN: "severidade desconhecida",
+}
+# As chaves incluem os valores de `ReadError`, usados no erro do limiar.
+ALERT_ERROR_TEXTS = {
+    AlertError.KEY_UNAVAILABLE: "chave indisponível no cofre de segredos",
+    AlertError.CORRUPT_STATE: "arquivo corrompido ou de outra versão",
+    AlertError.LOCK_TIMEOUT: "estado ocupado por outro processo",
+    AlertError.STORAGE_LIMIT: "limite de armazenamento atingido",
+    AlertError.UNREADABLE: "sem acesso ao estado",
+}
+_ALERT_ORDER = tuple(ALERT_TEXTS)
+_SEVERITY_ORDER = tuple(SEVERITY_TEXTS)
+
+
+def ordered_alerts(active: Iterable[ActiveAlert]) -> list[ActiveAlert]:
+    """Bloqueio, franquia crítica, incidente (da maior para a menor severidade) e ritmo."""
+
+    def rank(alert: ActiveAlert) -> tuple[int, int]:
+        severity = 0 if alert.severity is None else _SEVERITY_ORDER.index(alert.severity)
+        return _ALERT_ORDER.index(alert.kind), severity
+
+    return sorted(active, key=rank)
+
+
+def _subject_pieces(item: ActiveAlert | AlertEvent) -> list[str]:
+    """Harness e janela, ou provedor, severidade e título. Nunca a conta."""
+    if item.kind in INCIDENT_KINDS:
+        title = (
+            f"id {item.incident_id}"
+            if item.incident is None
+            else item.incident.title or "sem título"
+        )
+        return [PROVIDER_NAMES[item.provider], SEVERITY_TEXTS[item.severity], title]
+    pieces = [HARNESS_NAMES[item.harness]]
+    if item.window is not None:
+        group = None if item.identity is None else item.identity.limit_group
+        window = item.window if group in (None, "default") else f"{group} {item.window}"
+        pieces.append(f"janela {window}")
+    return pieces
+
+
+def alert_pieces(alert: ActiveAlert) -> list[str]:
+    pieces = [ALERT_TEXTS[alert.kind], *_subject_pieces(alert)]
+    if not alert.current:
+        pieces.append(NOT_CONFIRMED)
+    return pieces
+
+
+def event_pieces(event: AlertEvent) -> list[str]:
+    return [EVENT_TEXTS[event.kind], *_subject_pieces(event), f"em {format_local(event.at)}"]

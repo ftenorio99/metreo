@@ -189,6 +189,69 @@ def test_critical_rearms_when_the_source_stops_sending_an_expired_reset():
     assert engine.run(16, {"remaining": 9, "resets_at": None}) == CRITICAL
 
 
+def current_by_kind(engine):
+    return {a.kind: a.current for a in build_view(engine.records, engine.now)[0]}
+
+
+def test_critical_returns_when_a_later_reading_has_no_reset():
+    """Issue #17, CA24: o horário venceu e a fonte deixou de informá-lo."""
+    engine = Engine()
+    reset = T0 + timedelta(seconds=10)
+    assert engine.run(0, {"remaining": 9, "resets_at": reset}) == CRITICAL
+    # Uma leitura sem horário anterior ao vencimento não mantém o alerta depois dele.
+    assert engine.run(1, {"remaining": 9, "resets_at": None}) == []
+    engine.now = reset
+    assert engine.active() == []
+    # Só o relógio: nova avaliação sem leitura válida posterior continua omitindo.
+    assert engine.feed(snapshot(reset, metric(T0 + timedelta(seconds=1), 9, resets_at=None))) == []
+    assert engine.active() == []
+    # `observed_at` igual ao vencimento já conta como posterior, sem gerar evento.
+    assert engine.run(10, {"remaining": 9, "resets_at": None}) == []
+    assert current_by_kind(engine) == {AlertKind.QUOTA_CRITICAL: True}
+    # A leitura antiga depois disso deixa o alerta como não confirmado.
+    engine.now = T0 + timedelta(hours=1)
+    engine.feed(None)
+    assert current_by_kind(engine) == {AlertKind.QUOTA_CRITICAL: False}
+    assert engine.run(3601, {"remaining": 11, "resets_at": None}) == []
+    assert engine.active() == CRITICAL
+    assert engine.run(3602, {"remaining": 11.1, "resets_at": None}) == []
+    assert engine.active() == []
+
+
+def test_a_new_reset_after_the_missing_one_still_renews():
+    """Issue #17, CA24: o horário guardado não é apagado."""
+    engine = Engine()
+    reset = T0 + timedelta(seconds=10)
+    engine.run(0, {"remaining": 9, "resets_at": reset})
+    engine.run(20, {"remaining": 9, "resets_at": None})
+    assert engine.run(30, {"remaining": 50, "resets_at": RESET}) == RENEWED
+    assert engine.of(SeriesRecord)[0].reset_missing is False
+
+
+@pytest.mark.parametrize("end", ["renewal", "off"])
+def test_pace_returns_as_not_current_without_a_reset(end):
+    """Issue #17, CA24."""
+    engine = Engine(deficit_threshold=10)
+    assert engine.run(0, pace(30, 0)) == PACE
+    later = (RESET - T0).total_seconds() + 1
+    assert engine.run(later, {"remaining": 50, "resets_at": None}) == []
+    assert current_by_kind(engine) == {AlertKind.PACE_DEFICIT: False}
+    if end == "renewal":
+        following = RESET + timedelta(hours=5)
+        assert engine.run(later + 1, {"remaining": 100, "resets_at": following}) == RENEWED
+    else:
+        engine.run(later + 1, {"remaining": 50, "resets_at": None}, deficit_threshold=None)
+    assert engine.active() == []
+
+
+def test_pace_never_fires_without_a_reset():
+    """Issue #17, CA24."""
+    engine = Engine(deficit_threshold=10)
+    engine.run(0, {"remaining": 90, "resets_at": T0 + timedelta(seconds=10)})
+    assert engine.run(20, {"remaining": 20, "resets_at": None}) == []
+    assert engine.active() == []
+
+
 def blocking(value, **fields):
     return {"remaining": 50, "blocking": value} | fields
 
