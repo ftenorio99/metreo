@@ -78,7 +78,6 @@ HEALTH_SYMBOLS = {
     HealthState.MAJOR_OUTAGE: "✖",
     HealthState.UNKNOWN: "¿",
 }
-INCIDENT_SYMBOL = "◆"
 COINCIDENCE_SYMBOL = "≡"
 IDEAL_MARKER = "┃"
 GROUP_SYMBOL = "▸"
@@ -237,15 +236,8 @@ def _index_pieces(index: SustainableIndex) -> list[str]:
 def _entry_lines(entry: ProviderEntry, width: int) -> list[str]:
     """Símbolo no primeiro pedaço; os demais descem recuados."""
     first, *others = entry.pieces
-    if entry.kind == "state":
-        first = f"{HEALTH_SYMBOLS[entry.state]} {first}"
-    elif entry.kind == "incident":
-        first = f"{INCIDENT_SYMBOL} {first}"
-    elif entry.kind == "coincidence":
-        first = f"{COINCIDENCE_SYMBOL} {first}"
-    else:
-        return [first]
-    lines = _pack([first, *others], width, _INDENT)
+    symbol = COINCIDENCE_SYMBOL if entry.kind == "coincidence" else HEALTH_SYMBOLS[entry.state]
+    lines = _pack([f"{symbol} {first}", *others], width, _INDENT)
     lines[0] = lines[0].removeprefix(_INDENT)
     return lines
 
@@ -262,7 +254,10 @@ def _provider_block(
         None if source is None else source.page,
         now,
     )
-    return "\n".join(line for entry in entries for line in _entry_lines(entry, width))
+    # Os incidentes ficam nos alertas (bloco do painel e tecla `a`): aqui, só o estado do
+    # provedor e a coincidência com um sinal local, que os alertas não mostram.
+    shown = [entry for entry in entries if entry.kind in ("state", "coincidence")]
+    return "\n".join(line for entry in shown for line in _entry_lines(entry, width))
 
 
 def _windows(

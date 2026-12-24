@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from metreo.core.presentation import FAILURE_TEXTS, STATE_TEXTS, format_local
-from metreo.core.provider_health import HARNESS_PROVIDER, HealthState, Provider, Scope
+from metreo.core.provider_health import HARNESS_PROVIDER, HealthState, Provider
 from metreo.core.snapshot import (
     Availability,
     Blocking,
@@ -22,7 +22,6 @@ from metreo.interfaces.tui.cards import (
     COINCIDENCE_SYMBOL,
     CONDITION_SYMBOLS,
     HEALTH_SYMBOLS,
-    INCIDENT_SYMBOL,
     MARK_SYMBOLS,
     NEVER_COLLECTED_SYMBOL,
     READ_ERROR_SYMBOL,
@@ -516,48 +515,11 @@ def test_failed_query_is_reported_with_the_state_still_valid() -> None:
     assert block.endswith("última consulta falhou: erro de rede")
 
 
-def test_open_incident_shows_title_start_link_and_scope() -> None:
-    """Issue #15, CA10."""
-    item = incident(title=None, scope=Scope.PROVIDER)
-    block = provider_block(record=health(HealthState.DEGRADED, item))
-    assert (
-        f"{INCIDENT_SYMBOL} incidente: sem título · início {format_local(item.started_at)} · "
-        f"a fonte não diz se afeta este harness · {item.link}"
-    ) in block
-    component = provider_block(record=health(HealthState.DEGRADED, incident()))
-    assert "não diz se afeta" not in component
-    assert "incidente" not in provider_block(
-        record=health(HealthState.DEGRADED, incident(), age=timedelta(minutes=16))
-    )
-
-
-def test_at_most_three_incidents_coinciding_first() -> None:
-    """Issue #15, CA10: os que coincidem, mesmo resolvidos, e depois os abertos recentes."""
-    signal = NOW - timedelta(hours=2)
-    stored = replace(
-        snapshot(CODEX, state=CollectorStatus.FAILED),
-        last_attempt_at=signal,
-    )
-    old = incident(
-        "old", "coincide resolvido", started=timedelta(hours=3), resolved=timedelta(hours=1)
-    )
-    gone = incident(
-        "gone", "resolvido antes", started=timedelta(hours=9), resolved=timedelta(hours=8)
-    )
-    open_ones = [
-        incident(f"open{n}", f"aberto {n}", started=timedelta(minutes=10 * n)) for n in (4, 3, 2, 1)
-    ]
-    block = provider_block(stored, record=health(HealthState.DEGRADED, *open_ones, gone, old))
-
-    shown = [piece for piece in block.split(f"{INCIDENT_SYMBOL} ")[1:]]
-    assert [piece.split(" · ")[0] for piece in shown] == [
-        "incidente: coincide resolvido",
-        "incidente: aberto 1",
-        "incidente: aberto 2",
-    ]
-    assert f"resolvido {format_local(NOW - timedelta(hours=1))}" in shown[0]
-    assert "e mais 2 incidentes" in block
-    assert "resolvido antes" not in block
+def test_incidents_stay_out_of_the_card() -> None:
+    """Os incidentes ficam nos alertas: no cartão, só o estado do provedor e a página oficial."""
+    items = [incident(str(n), f"aberto {n}", started=timedelta(minutes=10 * n)) for n in (1, 2)]
+    block = provider_block(record=health(HealthState.DEGRADED, *items))
+    assert block == "◒ provedor OpenAI: degradado · página oficial: https://status.openai.com"
 
 
 def test_coincidence_names_the_signal_without_a_cause() -> None:
@@ -590,7 +552,6 @@ def test_provider_symbols_are_distinct() -> None:
     symbols = [
         *HEALTH_SYMBOLS.values(),
         *CONDITION_SYMBOLS.values(),
-        INCIDENT_SYMBOL,
         COINCIDENCE_SYMBOL,
     ]
     assert len(set(symbols)) == len(symbols)

@@ -339,8 +339,8 @@ def colored_spans(content) -> list[tuple[str, str]]:
     ]
 
 
-def test_symbols_inside_incident_titles_get_no_color(state) -> None:
-    """Issue #55, CA1, e issue #51, CA2: só o `◆` colore, nunca o título."""
+def test_incidents_stay_in_the_alerts_and_out_of_the_cards(state) -> None:
+    """O cartão mostra o estado do provedor; os incidentes ficam no bloco e na tela de alertas."""
     store(state, Harness.CODEX_CLI)
     world = World()
     titles = ("API down! Investigating", "Falha? Investigando")
@@ -349,15 +349,9 @@ def test_symbols_inside_incident_titles_get_no_color(state) -> None:
 
     async def steps(pilot) -> None:
         content = card(world.app, Harness.CODEX_CLI).render()
+        assert "◒ provedor OpenAI: degradado" in content.plain
+        assert "incidente" not in content.plain
         assert "ansi_red" not in [style for _, style in colored_spans(content)]
-        for title in titles:
-            line = f"◆ incidente: {title}"
-            start = content.plain.index(line)
-            assert [
-                (content.plain[span.start : span.end], span.style)
-                for span in content.spans
-                if span.style != "bold" and span.start < start + len(line) and span.end > start
-            ] == [("◆", "ansi_yellow")]
 
     scenario(world, steps)
 
@@ -424,12 +418,13 @@ def check_new_texts(world, width: int) -> None:
     for expected in (
         "◒provedorOpenAI:degradado",
         "páginaoficial:https://status.openai.com",
-        "◆incidente:" + "Falha-muito-longa-" * 8,
-        "afontenãodizseafetaesteharness",
+        "incidente:" + "Falha-muito-longa-" * 8,
         "≡coincidênciatemporal",
         "nãoindicacausa",
     ):
         assert expected.replace(" ", "") in flat[1].replace("·", ""), (width, expected, texts[1])
+    # O incidente só aparece dentro da coincidência, nunca numa linha própria.
+    assert "◆" not in flat[1], (width, texts[1])
     assert "◑provedorAnthropic:interrupçãoparcial" in flat[0], (width, texts[0])
     assert "semfontepúblicaoficial" in flat[2], (width, texts[2])
     assert "nuncaconsultado;rode`metreohealthcollect`" in flat[3], (width, texts[3])

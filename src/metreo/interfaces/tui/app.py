@@ -117,6 +117,8 @@ Saúde dos provedores
   Origem: páginas de status oficiais.
   O painel consulta ao abrir, a cada {HEALTH_SECONDS:.0f} s e no `r`.
   Intervalo mínimo entre consultas: 120 s.
+  O cartão mostra o estado do provedor. Os incidentes ficam nos
+  alertas: no bloco acima dos cartões e na tela da tecla `a`.
   Coincidência temporal não indica causa.
 """
 
