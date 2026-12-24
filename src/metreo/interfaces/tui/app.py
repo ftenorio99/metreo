@@ -24,8 +24,8 @@ from metreo.storage.provider_health import HealthRead
 from metreo.storage.provider_health import read_all as read_health
 from metreo.storage.snapshots import SnapshotRead, read_all
 
-from .alerts import AlertReader, Reading, block_content, load, screen_content
-from .cards import card_text
+from .alerts import AlertReader, Reading, block_content, block_title, load, screen_content
+from .cards import card_text, format_when
 from .collection import COMMANDS, Collections
 
 CYCLE_SECONDS = 60.0
@@ -38,7 +38,11 @@ TICK_SECONDS = 0.2
 _MAX_AGE_SECONDS = max(p.max_age for p in DEFAULT_POLICIES.values()).total_seconds()
 # Limites de largura da baseline (MET-P03).
 TWO_COLUMNS_FROM = 104
-SHORT_BAR_UP_TO = 48
+# Colunas úteis do cartão a partir das quais a barra tem 20 células: com menos, a de 10 deixa
+# a renovação e o gargalo na mesma linha da janela.
+LONG_BAR_FROM = 64
+# Maior recuo das linhas de um cartão: a coluna da janela.
+_MAX_INDENT = 12
 
 KEYS_HINT = "r atualizar · 1-4 focar · a alertas · ? ajuda · q sair"
 HELP_HINT = "? ou Esc voltar · q sair"
@@ -54,7 +58,8 @@ _TONES = {"ansi_green": "●▲=", "ansi_yellow": "◌○◷≈◐□?▼◇◒�
 
 # O símbolo só vale onde o cartão o põe: no início da linha, com ou sem o recuo, ou depois de
 # ` · `. No meio de um título de incidente, `!` e `?` são só pontuação.
-_SYMBOL_PLACE = r"(?:(?<=^)|(?<=^  )|(?<= · ))"
+_INDENTS = "|".join(f"(?<=^{' ' * width})" for width in range(_MAX_INDENT + 1))
+_SYMBOL_PLACE = rf"(?:{_INDENTS}|(?<= · ))"
 
 HELP_TEXT = f"""\
 Teclas
@@ -84,6 +89,17 @@ Antigravity
 OpenCode Go
   Origem: API do OpenCode Go.
   Intervalo mínimo entre coletas: 30 s (120 s depois de uma falha).
+
+Leitura do cartão
+  No topo, em negrito, o gargalo: a janela mais restritiva do harness.
+  Cada janela tem duas linhas. A primeira traz a janela, a barra, o %
+  restante, o horário da renovação e quanto falta para ela. A segunda
+  traz o ritmo sustentável.
+  ◀ gargalo     a janela do destaque, quando há mais de uma
+  ▸             nome do grupo de limites das janelas abaixo
+  Uma marca igual em todas as janelas, como `bloqueio desconhecido`,
+  sai uma vez só, depois de `todas as janelas`, no fim do cartão.
+  O ano da data só aparece quando não é o ano corrente.
 
 O painel coleta ao abrir e a cada {CYCLE_SECONDS:.0f} s.
 Uma leitura fica `antigo` depois de {_MAX_AGE_SECONDS:.0f} s.
@@ -176,7 +192,8 @@ class MetreoApp(App[None]):
     CSS = """
     #scroll { height: 1fr; overflow-y: scroll; scrollbar-size-vertical: 1; }
     #scroll:focus { background-tint: transparent; }
-    #alerts { height: auto; padding: 0 1; }
+    #header { height: auto; padding: 0 1; }
+    #alerts { height: auto; padding: 0 1; border: round ansi_default; }
     #cards { layout: grid; grid-size: 1; grid-rows: auto; height: auto; }
     .card { height: auto; padding: 0 1; border: round ansi_default; }
     .card.-focused { border: heavy ansi_default; }
@@ -222,6 +239,7 @@ class MetreoApp(App[None]):
         return self.screen_stack[0]
 
     def compose(self) -> ComposeResult:
+        yield Static(id="header", markup=False)
         with VerticalScroll(id="scroll"):
             yield Static(block_content(None), id="alerts", markup=False)
             with Container(id="cards"):
@@ -235,6 +253,7 @@ class MetreoApp(App[None]):
         for signum, code in _SIGNAL_CODES.items():
             loop.add_signal_handler(signum, self._close, code)
         self.query_one("#scroll").focus()
+        self.query_one("#alerts", Static).border_title = block_title(None)
         self._lay_out(self.size.width)
         now = self._monotonic()
         self._next_read = now + READ_SECONDS
@@ -300,7 +319,9 @@ class MetreoApp(App[None]):
             self.push_screen(AlertsScreen(screen_content(self._alerts)))
 
     def _draw_alerts(self) -> None:
-        self._panel.query_one("#alerts", Static).update(block_content(self._alerts))
+        block = self._panel.query_one("#alerts", Static)
+        block.border_title = block_title(self._alerts)
+        block.update(block_content(self._alerts))
         if isinstance(self.screen, AlertsScreen):
             self.screen.show(screen_content(self._alerts))
 
@@ -366,7 +387,13 @@ class MetreoApp(App[None]):
         columns = 2 if width >= TWO_COLUMNS_FROM else 1
         # Sobram as colunas menos a barra de rolagem, a borda e o espaçamento do cartão.
         inner = (width - 1) // columns - 4
-        bar_cells = 10 if width <= SHORT_BAR_UP_TO else 20
+        bar_cells = 20 if inner >= LONG_BAR_FROM else 10
+        header = Content.assemble(
+            Content.styled("METREO", "bold"),
+            f" · leitura de {format_when(self._now, self._now)}",
+            f" · coleta a cada {CYCLE_SECONDS:.0f} s",
+        )
+        self._panel.query_one("#header", Static).update(header)
         running = self.collections.running
         for index, harness in enumerate(Harness):
             text = card_text(

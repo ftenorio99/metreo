@@ -28,6 +28,7 @@ from metreo.storage import alert_settings, alerts
 from metreo.storage.snapshots import ReadError
 
 BLOCK_LIMIT = 5
+BLOCK_TITLE = "a Alertas"
 READING = "lendo alertas…"
 INTERNAL_ERROR = "! alertas: erro interno"
 _SYMBOLS = {
@@ -138,6 +139,14 @@ def _active_lines(reading: Reading, limit: int | None) -> list[Content]:
     if not lines:
         lines.append(Content(NO_ACTIVE_ALERTS))
     return lines
+
+
+def block_title(reading: Reading | None) -> str:
+    """O título do bloco: a tecla que abre a tela e, havendo, quantos alertas estão ativos."""
+    count = 0 if reading is None or reading.view is None else len(reading.view.active)
+    if not count:
+        return BLOCK_TITLE
+    return f"{BLOCK_TITLE} · {count} {'ativo' if count == 1 else 'ativos'}"
 
 
 def block_content(reading: Reading | None) -> Content:

@@ -1,6 +1,7 @@
 """App da TUI (issue #11) com processo e relógios falsos: ciclos, teclas, layout e erros."""
 
 import asyncio
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -12,7 +13,6 @@ from textual.content import Content
 from textual.geometry import Region
 from textual.widgets import Static
 
-from metreo.core.presentation import format_local
 from metreo.core.provider_health import HealthState, Provider, Scope
 from metreo.core.snapshot import (
     Availability,
@@ -26,6 +26,7 @@ from metreo.core.staleness import DEFAULT_POLICIES
 from metreo.interfaces.cli import antigravity, codex, opencode_go
 from metreo.interfaces.tui import __main__ as entry
 from metreo.interfaces.tui import app as app_module
+from metreo.interfaces.tui.cards import format_when
 from metreo.interfaces.tui.collection import COMMANDS, Collections
 from metreo.storage import files
 from metreo.storage.snapshots import save_snapshot
@@ -375,22 +376,28 @@ def test_symbols_are_colored_where_the_card_puts_them(prefix) -> None:
 
 def check_layout(world, width: int) -> None:
     app = world.app
+
+    def when(moment) -> str:
+        return format_when(moment, world.now)
+
     cards = [card(app, harness) for harness in Harness]
     columns = 2 if width >= 104 else 1
     assert len({widget.region.x for widget in cards}) == columns
     codex = screen_text(cards[1])
-    cells = 10 if width <= 48 else 20
+    # A barra longa só entra quando o cartão tem 64 colunas úteis ou mais.
+    cells = 20 if (width - 1) // columns - 4 >= 64 else 10
     assert sum(codex.count(char) for char in "█░") == cells
     flat = " ".join(codex.split())
     # No destaque e na linha da janela: um corte num deles não pode ficar escondido pelo outro.
-    for expected in ("<1%", format_local(world.reset), "faltam 2h", "bloqueado", "antigo"):
+    for expected in ("<1%", when(world.reset), "bloqueado", "antigo"):
         assert flat.count(expected) == 2, (width, expected, codex)
-    assert flat.count("mais restritiva") == 1, (width, codex)
+    assert len(re.findall(r"\b2h1\dm", flat)) == 2, (width, codex)
+    assert flat.count("faltam 2h1") == 1, (width, codex)
     # Janela com todas as marcas e cartão em falha: nada partido no meio.
     failed = screen_text(cards[3])
     for expected in (
-        format_local(world.success),
-        format_local(world.now),
+        when(world.success),
+        when(world.now),
         "motivo: tempo esgotado",
         "✗ falha",
         "× indisponível",
@@ -401,7 +408,7 @@ def check_layout(world, width: int) -> None:
     ):
         assert expected in failed, (width, expected, failed)
     renewed = screen_text(cards[2])
-    expected = f"renovação já passou ({format_local(world.renewed)})"
+    expected = f"renovação já passou ({when(world.renewed)})"
     assert " ".join(renewed.split()).count(expected) == 2, (width, renewed)
 
 
@@ -647,3 +654,20 @@ def test_unexpected_error_closes_without_details(target, monkeypatch, capsys) ->
     captured = capsys.readouterr()
     assert captured.err == "metreo: erro interno do METREO\n"
     assert captured.out == ""
+
+
+def test_header_shows_the_time_of_the_reading_and_help_explains_the_card(state) -> None:
+    """Acima dos cartões, o horário da leitura; na ajuda, como ler o cartão."""
+    store(state, Harness.CODEX_CLI)
+    world = World()
+
+    async def steps(pilot) -> None:
+        header = screen_text(world.app.query_one("#header", Static))
+        assert (
+            header
+            == f"METREO · leitura de {format_when(world.now, world.now)} · coleta a cada 60 s"
+        )
+
+    scenario(world, steps)
+    for expected in ("◀ gargalo", "▸", "todas as janelas"):
+        assert expected in app_module.HELP_TEXT

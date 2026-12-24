@@ -297,6 +297,23 @@ Cada janela mostra também o [ICS](#ritmo-sustentável-ics), e cada cartão, a [
 
 `metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. Cada cartão diz o estado do harness e a fonte da leitura; cada janela mostra, com símbolo e texto, os atributos fora do normal: as marcas do [`metreo status`](#consulta-do-estado) e ainda `aguardando`, `estimado`, `parcial`, `completude desconhecida` e `bloqueio desconhecido`. A cor, ANSI, só reforça o símbolo de estado; o rótulo fica na cor normal do texto. Um harness em falha mostra a última coleta bem-sucedida, a última tentativa e o motivo. Exige um terminal interativo.
 
+O cartão tem três partes. No topo, em negrito, o gargalo. No meio, as janelas, com duas linhas cada: a da franquia (janela, barra, percentual restante, horário da renovação e quanto falta) e a do ritmo (condição, ICS e saldo ideal). No fim, o estado do harness, a fonte e o provedor. Com mais de uma janela, `◀ gargalo` aponta a do destaque, e uma marca igual em todas elas sai uma vez só, depois de `todas as janelas`, junto do estado. O ano da data só aparece quando não é o corrente. Acima dos cartões ficam o horário da leitura mostrada e o bloco `Alertas`, com a contagem dos ativos.
+
+```text
+╭─ 1 Claude Code ───────────────────────────────────────────────────────╮
+│ 53% · 7d · renova em 27/12 04:00 · faltam 3d4h                        │
+│                                                                       │
+│ 5h  █████████████████┃██░  96% · 24/12 03:20 · 4h19m                  │
+│     ▲ folga +9,6 pp · ICS 22,2 %/h · saldo ideal 86,4%                │
+│ 7d  █████████┃█░░░░░░░░░░  53% · 27/12 04:00 · 3d4h · ◀ gargalo       │
+│     ▲ folga +7,2 pp · ICS 16,5 %/dia · saldo ideal 45,8%              │
+│                                                                       │
+│ ● ok · fonte: statusline do Claude Code                               │
+│ todas as janelas · □ bloqueio desconhecido                            │
+│ ✓ provedor Anthropic: operacional                                     │
+╰───────────────────────────────────────────────────────────────────────╯
+```
+
 ```bash
 uv run metreo tui
 ```
