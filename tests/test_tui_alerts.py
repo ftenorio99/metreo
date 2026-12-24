@@ -62,7 +62,13 @@ async def settle(world, pilot, condition) -> None:
 
 
 def block(app) -> str:
-    return screen_text(app.screen_stack[0].query_one("#alerts", Static))
+    """O texto do bloco, sem as linhas da borda."""
+    text = screen_text(app.screen_stack[0].query_one("#alerts", Static))
+    return "\n".join(text.strip().splitlines()[1:])
+
+
+def block_title(app) -> str:
+    return app.screen_stack[0].query_one("#alerts", Static).border_title
 
 
 def view_text(app) -> str:
@@ -97,6 +103,7 @@ def test_block_above_the_cards_shows_up_to_five_alerts_in_order() -> None:
         assert lines[0] == "■ bloqueio · Codex CLI"
         assert [line.split(" · ")[0] for line in lines[1:5]] == ["✖ franquia crítica"] * 4
         assert lines[5:] == ["e mais 1 · tecle a"]
+        assert block_title(app) == "a Alertas · 6 ativos"
         cards = app.query_one("#cards")
         assert app.query_one("#alerts").region.bottom <= cards.region.y
 
@@ -109,6 +116,7 @@ def test_block_says_when_there_is_no_alert() -> None:
 
     async def steps(pilot) -> None:
         await settle(world, pilot, lambda: block(world.app).strip() == "nenhum alerta ativo")
+        assert block_title(world.app) == "a Alertas"
 
     drive(world, steps)
 

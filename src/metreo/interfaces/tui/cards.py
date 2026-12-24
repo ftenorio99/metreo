@@ -1,4 +1,8 @@
-"""Texto do cartão de um harness a partir da leitura do estado e de um instante. Sem E/S."""
+"""Texto do cartão de um harness a partir da leitura do estado e de um instante. Sem E/S.
+
+O cartão tem três partes: o destaque do gargalo; as janelas, cada uma com a linha da franquia
+e a do ritmo; e, por último, o estado do coletor, a fonte e o provedor.
+"""
 
 import math
 from collections.abc import Iterable
@@ -34,7 +38,8 @@ from metreo.storage.provider_health import HealthRead
 from metreo.storage.snapshots import SnapshotRead
 
 COLLECTING = "coletando…"
-RESTRICTIVE = "mais restritiva"
+# Antes das marcas que valem para todas as janelas do cartão.
+ALL_WINDOWS = "todas as janelas"
 _SEPARATOR = " · "
 _INDENT = "  "
 
@@ -76,6 +81,9 @@ HEALTH_SYMBOLS = {
 INCIDENT_SYMBOL = "◆"
 COINCIDENCE_SYMBOL = "≡"
 IDEAL_MARKER = "┃"
+GROUP_SYMBOL = "▸"
+# A janela do destaque, apontada na lista quando há mais de uma.
+RESTRICTIVE_MARK = "◀ gargalo"
 
 
 @dataclass(frozen=True)
@@ -126,26 +134,37 @@ def _field(label: str, value: str, width: int) -> list[str]:
     return [line] if len(line) <= width else [f"{label}:", _INDENT + value]
 
 
-def _failure(snapshot: CollectorSnapshot, width: int) -> list[str]:
+def _failure(snapshot: CollectorSnapshot, now: datetime, width: int) -> list[str]:
     if snapshot.last_success_at is None:
         lines = ["sem leitura válida"]
     else:
-        success = format_local(snapshot.last_success_at)
+        success = format_when(snapshot.last_success_at, now)
         lines = _field("última coleta bem-sucedida", success, width)
     return [
         *lines,
-        *_field("última tentativa", format_local(snapshot.last_attempt_at), width),
+        *_field("última tentativa", format_when(snapshot.last_attempt_at, now), width),
         *_field("motivo", FAILURE_TEXTS[snapshot.failure_reason], width),
     ]
 
 
-def _renewal(metric: QuotaMetric, now: datetime) -> list[str]:
+def format_when(moment: datetime, now: datetime) -> str:
+    """Horário local absoluto; o ano só aparece quando não é o corrente."""
+    local = moment.astimezone()
+    if local.year == now.astimezone().year:
+        return local.strftime("%d/%m %H:%M")
+    return format_local(moment)
+
+
+def _renewal(metric: QuotaMetric, now: datetime, *, labeled: bool) -> list[str]:
+    """No destaque, com os rótulos; na linha da janela, só o horário e a contagem."""
     resets_at = metric.identity.resets_at
     if resets_at is None:
         return []
+    moment = format_when(resets_at, now)
     if has_renewed(metric, now):
-        return [f"renovação já passou ({format_local(resets_at)})"]
-    return [f"renova em {format_local(resets_at)}", f"faltam {format_duration(resets_at - now)}"]
+        return [f"renovação já passou ({moment})"]
+    countdown = format_duration(resets_at - now)
+    return [f"renova em {moment}", f"faltam {countdown}"] if labeled else [moment, countdown]
 
 
 def _window_label(metric: QuotaMetric) -> str:
@@ -164,41 +183,55 @@ def _highlight(snapshot: CollectorSnapshot, now: datetime, width: int) -> str:
         pieces = [
             format_percent(metric.remaining_percent, metric.precision),
             _window_label(metric),
-            *_renewal(metric, now),
+            *_renewal(metric, now, labeled=True),
             *_marked(metric_marks(snapshot, metric, now)),
         ]
     return "\n".join(_pack(pieces, width))
+
+
+def _flow(lines: list[str], pieces: Iterable[str], width: int, indent: str) -> list[str]:
+    """Os pedaços seguem na última linha enquanto cabem; o resto desce, recuado sob a barra."""
+    lines = list(lines)
+    for piece in pieces:
+        if len(lines[-1]) + len(_SEPARATOR) + len(piece) <= width:
+            lines[-1] += _SEPARATOR + piece
+        else:
+            lines.append(indent + piece)
+    return lines
 
 
 def _window_lines(
     snapshot: CollectorSnapshot,
     metric: QuotaMetric,
     now: datetime,
-    restrictive: bool,
+    marks: list[str],
     width: int,
     bar_cells: int,
+    label: int,
 ) -> list[str]:
+    """A linha da franquia (janela, barra, %, renovação e marcas) e, abaixo, a do ritmo."""
     index = evaluate_sustainable_index(metric, DEFAULT_POLICIES[snapshot.harness], now)
-    head = [f"{metric.identity.window:<7}"]
+    drawn = ""
     if metric.remaining_percent is not None:
-        head.append(bar(metric.remaining_percent, bar_cells, index.ideal_balance))
-    head.append(format_percent(metric.remaining_percent, metric.precision))
-    details = _renewal(metric, now)
-    if restrictive:
-        details.append(RESTRICTIVE)
-    details.extend(_marked(window_marks(snapshot, metric, now)))
-    return [
-        " ".join(head),
-        *_pack(details, width, _INDENT),
-        *_pack(_index_pieces(index), width, _INDENT),
-    ]
+        drawn = bar(metric.remaining_percent, bar_cells, index.ideal_balance)
+    # A coluna da barra tem sempre a largura da barra com marcador, para alinhar os percentuais.
+    percent = format_percent(metric.remaining_percent, metric.precision)
+    head = f"{metric.identity.window:<{label}}{drawn:<{bar_cells + 1}} {percent:>4}"
+    indent = " " * label
+    lines = _flow([head], [*_renewal(metric, now, labeled=False), *marks], width, indent)
+    first, *others = _index_pieces(index)
+    # O ritmo começa noutra linha, a não ser que continue uma que já desceu por falta de espaço.
+    lines = _flow(lines, [first], width, indent) if len(lines) > 1 else [*lines, indent + first]
+    return _flow(lines, others, width, indent)
 
 
 def _index_pieces(index: SustainableIndex) -> list[str]:
+    """A condição vem primeiro: é o que se lê de relance; a taxa e o saldo ideal a explicam."""
     pieces = index_pieces(index)
-    if index.condition is not None:
-        pieces[-1] = f"{CONDITION_SYMBOLS[index.condition]} {pieces[-1]}"
-    return pieces
+    if index.condition is None:
+        return pieces
+    *numbers, condition = pieces
+    return [f"{CONDITION_SYMBOLS[index.condition]} {condition}", *numbers]
 
 
 def _entry_lines(entry: ProviderEntry, width: int) -> list[str]:
@@ -232,19 +265,32 @@ def _provider_block(
     return "\n".join(line for entry in entries for line in _entry_lines(entry, width))
 
 
-def _windows(snapshot: CollectorSnapshot, now: datetime, width: int, bar_cells: int) -> list[str]:
-    chosen = most_restrictive(snapshot.metrics, now)
-    groups: dict[str, list[QuotaMetric]] = {}
-    for metric in snapshot.metrics:
-        groups.setdefault(metric.identity.limit_group, []).append(metric)
+def _windows(
+    snapshot: CollectorSnapshot, now: datetime, width: int, bar_cells: int
+) -> tuple[list[str], list[str]]:
+    """As linhas das janelas e as marcas comuns a todas, que saem uma vez só, fora delas."""
+    metrics = snapshot.metrics
+    marks = [_marked(window_marks(snapshot, metric, now)) for metric in metrics]
+    shared: list[str] = []
+    if len(metrics) > 1:
+        shared = [mark for mark in marks[0] if all(mark in found for found in marks)]
+        marks = [[mark for mark in found if mark not in shared] for found in marks]
+    # Com uma janela só, o destaque já é ela.
+    chosen = most_restrictive(metrics, now) if len(metrics) > 1 else None
+    label = max((len(metric.identity.window) for metric in metrics), default=0) + 2
+    groups: dict[str, list[tuple[QuotaMetric, list[str]]]] = {}
+    for metric, found in zip(metrics, marks, strict=True):
+        if metric is chosen:
+            found = [*found, RESTRICTIVE_MARK]
+        groups.setdefault(metric.identity.limit_group, []).append((metric, found))
     lines: list[str] = []
     # `default` não tem título: vem primeiro, para não parecer parte de outro grupo.
     for group in sorted(groups, key=lambda name: name != "default"):
         if group != "default":
-            lines.append(group)
-        for metric in groups[group]:
-            lines.extend(_window_lines(snapshot, metric, now, metric is chosen, width, bar_cells))
-    return lines
+            lines.append(f"{GROUP_SYMBOL} {group}")
+        for metric, found in groups[group]:
+            lines.extend(_window_lines(snapshot, metric, now, found, width, bar_cells, label))
+    return lines, shared
 
 
 def card_text(
@@ -257,12 +303,12 @@ def card_text(
     collecting: bool = False,
     health: HealthRead | None = None,
 ) -> CardText:
-    """Destaque do gargalo e, abaixo, o estado, as janelas e, com `health`, o provedor."""
+    """Destaque do gargalo; abaixo, as janelas e, por último, o estado, a fonte e o provedor."""
     card = _collector_card(harness, read, now, width, bar_cells, collecting)
     if health is None:
         return card
     provider = _provider_block(harness, read, health, now, width)
-    return CardText(card.highlight, f"{card.body}\n\n{provider}")
+    return CardText(card.highlight, f"{card.body}\n{provider}")
 
 
 def _collector_card(
@@ -273,7 +319,7 @@ def _collector_card(
     bar_cells: int,
     collecting: bool,
 ) -> CardText:
-    body = [COLLECTING] if collecting else []
+    progress = [COLLECTING] if collecting else []
     snapshot = read.snapshot
     if snapshot is None:
         # Sem snapshot não há candidata a gargalo: o destaque é `--`.
@@ -284,13 +330,17 @@ def _collector_card(
                 f"{NEVER_COLLECTED_SYMBOL} {NEVER_COLLECTED}",
                 f"rode `{FIRST_READ_COMMANDS[harness]}`",
             ]
-        return CardText("--", "\n".join(message + body))
-    body.append(f"{STATE_SYMBOLS[snapshot.status]} {STATE_TEXTS[snapshot.status]}")
-    body.extend(_field("fonte", SOURCE_TEXTS[harness], width))
+        return CardText("--", "\n".join(message + progress))
+    windows, shared = _windows(snapshot, now, width, bar_cells)
+    state = [
+        f"{STATE_SYMBOLS[snapshot.status]} {STATE_TEXTS[snapshot.status]}",
+        *progress,
+        f"fonte: {SOURCE_TEXTS[harness]}",
+    ]
+    body = [*windows, ""] if windows else []
+    body.extend(_pack(state, width))
+    if shared:
+        body.extend(_pack([ALL_WINDOWS, *shared], width))
     if snapshot.status is CollectorStatus.FAILED:
-        body.extend(_failure(snapshot, width))
-    windows = _windows(snapshot, now, width, bar_cells)
-    if windows:
-        body.append("")
-        body.extend(windows)
+        body.extend(_failure(snapshot, now, width))
     return CardText(_highlight(snapshot, now, width), "\n".join(body))

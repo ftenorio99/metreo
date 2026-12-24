@@ -29,6 +29,7 @@ from metreo.interfaces.tui.cards import (
     STATE_SYMBOLS,
     bar,
     card_text,
+    format_when,
 )
 from metreo.storage.snapshots import ReadError, SnapshotRead
 from test_status_cli import (
@@ -52,16 +53,20 @@ def card(stored=None, harness=CODEX, *, error=None, width=100, bar_cells=20, hea
 
 
 def windows(text) -> list[str]:
-    """Linhas das janelas, depois do estado e da procedência."""
+    """Linhas das janelas, antes do estado e da procedência."""
     lines = text.body.splitlines()
-    return lines[lines.index("") + 1 :]
+    return lines[: lines.index("")]
+
+
+def when(moment) -> str:
+    return format_when(moment, NOW)
 
 
 def test_highlight_shows_the_most_restrictive_window() -> None:
     """CA3: gargalo com %, janela, grupo, renovação e marcas."""
     low = metric(AGY, 12.0, group="gemini", blocking=Blocking.BLOCKED)
     stored = snapshot(AGY, metric(AGY, 80.0, group="claude"), low)
-    renewal = format_local(low.identity.resets_at)
+    renewal = when(low.identity.resets_at)
     assert card(stored, AGY).highlight == (
         f"12% · gemini 5h · renova em {renewal} · faltam 2h13m · ■ bloqueado"
     )
@@ -83,20 +88,59 @@ def test_lists_every_window_under_its_group() -> None:
     plain = metric(AGY, 50.0)
     body = card(snapshot(AGY, five, week, plain), AGY).body
     assert body.splitlines() == [
-        "● ok",
-        "fonte: comando /usage do agy",
+        f"5h  ████████┃██░░░░░░░░░░  50% · {when(plain.identity.resets_at)} · 2h13m",
+        "    ▲ folga +5,7 pp · ICS 22,6 %/h · saldo ideal 44,3%",
+        "▸ claude",
+        f"5h  ████████┃████████░░░░  80% · {when(five.identity.resets_at)} · 2h13m",
+        "    ▲ folga +35,7 pp · ICS 36,1 %/h · saldo ideal 44,3%",
+        f"7d  ██████░░░░░░░░░░░░░┃░  30% · {when(week.identity.resets_at)} · 6d23h · ◀ gargalo",
+        "    ▼ contenção -69,4 pp · ICS 4,3 %/dia · saldo ideal 99,4%",
         "",
-        "5h      ████████┃██░░░░░░░░░░ 50%",
-        f"  renova em {format_local(plain.identity.resets_at)} · faltam 2h13m",
-        "  ICS 22,6 %/h · saldo ideal 44,3% · ▲ folga +5,7 pp",
-        "claude",
-        "5h      ████████┃████████░░░░ 80%",
-        f"  renova em {format_local(five.identity.resets_at)} · faltam 2h13m",
-        "  ICS 36,1 %/h · saldo ideal 44,3% · ▲ folga +35,7 pp",
-        "7d      ██████░░░░░░░░░░░░░┃░ 30%",
-        f"  renova em {format_local(week.identity.resets_at)} · faltam 6d23h · mais restritiva",
-        "  ICS 4,3 %/dia · saldo ideal 99,4% · ▼ contenção -69,4 pp",
+        "● ok · fonte: comando /usage do agy",
     ]
+
+
+def test_percent_column_stays_aligned_without_marker_or_bar() -> None:
+    """Com ou sem marcador, e sem barra, o % restante fica na mesma coluna."""
+    stale = metric(value=7.0, window="7d", age=timedelta(seconds=181))
+    empty = metric(value=None, window="monthly", availability=Availability.UNAVAILABLE)
+    rows = [
+        line
+        for line in windows(card(snapshot(CODEX, metric(value=100.0), stale, empty)))
+        if not line.startswith(" ")
+    ]
+    assert [row.split(" · ")[0] for row in rows] == [
+        "5h       ████████┃████████████ 100%",
+        "7d       █░░░░░░░░░░░░░░░░░░░    7%",
+        f"monthly  {' ' * 21}   --",
+    ]
+
+
+def test_only_a_card_with_several_windows_points_at_the_bottleneck() -> None:
+    """O destaque já é a janela quando ela é a única."""
+    assert "gargalo" not in card(snapshot(CODEX, metric())).body
+    several = card(snapshot(CODEX, metric(value=80.0), metric(value=30.0, window="7d"))).body
+    assert [line.startswith("7d") for line in several.splitlines() if "◀ gargalo" in line] == [True]
+
+
+def test_mark_common_to_every_window_is_shown_once() -> None:
+    """A marca de todas as janelas sai da linha delas e fica junto do estado."""
+    unknown = Blocking.UNKNOWN
+    old = metric(window="7d", blocking=unknown, age=timedelta(seconds=181))
+    text = card(snapshot(CODEX, metric(blocking=unknown), old))
+    assert text.body.count("□ bloqueio desconhecido") == 1
+    assert "todas as janelas · □ bloqueio desconhecido" in text.body.splitlines()
+    assert ["◷ antigo" in line for line in windows(text)] == [False, False, True, False]
+    # Com uma janela só, a marca continua na linha dela.
+    single = card(snapshot(CODEX, metric(blocking=unknown)))
+    assert "□ bloqueio desconhecido" in windows(single)[0]
+    assert "todas as janelas" not in single.body
+
+
+def test_year_only_shows_when_it_is_not_the_current_one() -> None:
+    assert when(NOW) == NOW.astimezone().strftime("%d/%m %H:%M")
+    other = NOW + timedelta(days=400)
+    assert when(other) == format_local(other)
 
 
 @pytest.mark.parametrize(
@@ -111,17 +155,16 @@ def test_bar_edges(value, cells, filled) -> None:
 @pytest.mark.parametrize(("value", "text"), [(0.0, "0%"), (0.5, "<1%")])
 def test_window_percent_edges(value, text) -> None:
     row = windows(card(snapshot(CODEX, metric(value=value))))[0]
-    assert row.endswith(f" {text}")
+    assert f" {text} · " in row
 
 
 def test_window_without_value_or_reset() -> None:
     """CA5: sem valor não há barra; sem `resets_at`, nem horário nem contagem."""
     empty = metric(value=None, resets_in=None, availability=Availability.UNAVAILABLE)
     body = card(snapshot(CODEX, empty)).body
-    assert body.splitlines()[-3:] == [
-        "5h      --",
-        "  × indisponível",
-        "  ICS indisponível · sem leitura válida",
+    assert body.splitlines()[:2] == [
+        f"5h  {' ' * 21}   -- · × indisponível",
+        "    ICS indisponível · sem leitura válida",
     ]
 
 
@@ -130,7 +173,7 @@ def test_estimated_and_already_renewed_window() -> None:
     old = metric(value=40.0, precision=Precision.ESTIMATED, resets_in=timedelta())
     text = card(snapshot(CODEX, old))
     assert text.highlight.startswith("~40% · 5h · renovação já passou (")
-    assert f"renovação já passou ({format_local(NOW)})" in text.body
+    assert f"renovação já passou ({when(NOW)})" in text.body
     assert "faltam" not in text.body
 
 
@@ -184,8 +227,8 @@ def test_card_with_read_error_matches_status(error) -> None:
 
 
 def marks_of(stored) -> list[str]:
-    """Marcas da primeira janela, sem a renovação nem o "mais restritiva"."""
-    details = " · ".join(line.strip() for line in windows(card(stored))[1:])
+    """Marcas da primeira janela, sem a renovação nem o ritmo."""
+    details = " · ".join(line.strip() for line in windows(card(stored)))
     symbols = tuple(f"{symbol} " for symbol in MARK_SYMBOLS.values())
     return [piece for piece in details.split(" · ") if piece.startswith(symbols)]
 
@@ -256,8 +299,8 @@ def test_failed_card_details_the_failure_and_keeps_the_windows(reason) -> None:
     )
     text = card(failed)
     flat = " ".join(text.body.split())
-    assert f"última coleta bem-sucedida: {format_local(success)}" in flat
-    assert f"última tentativa: {format_local(NOW)}" in flat
+    assert f"última coleta bem-sucedida: {when(success)}" in flat
+    assert f"última tentativa: {when(NOW)}" in flat
     assert f"motivo: {FAILURE_TEXTS[reason]}" in flat
     assert reason.value not in flat
     assert "42%" in windows(text)[0]
@@ -276,7 +319,7 @@ def test_every_harness_state_has_its_own_symbol_and_label() -> None:
     lines = {}
     for state in CollectorStatus:
         lines[state] = card(snapshot(CODEX, state=state)).body.splitlines()[0]
-        assert lines[state] == f"{STATE_SYMBOLS[state]} {STATE_TEXTS[state]}"
+        assert lines[state].startswith(f"{STATE_SYMBOLS[state]} {STATE_TEXTS[state]} · fonte: ")
     other = [card().body, card(error=ReadError.CORRUPT_STATE).body]
     assert other[0].startswith(f"{NEVER_COLLECTED_SYMBOL} ")
     assert other[1].startswith(f"{READ_ERROR_SYMBOL} ")
@@ -293,7 +336,7 @@ def test_card_shows_the_same_index_as_status_with_a_symbol(window, line) -> None
     """Issue #15, CA2."""
     rate, ideal, condition = line.split("; ")
     symbol = {"folga": "▲", "equilíbrio": "=", "contenção": "▼"}[condition.split()[0]]
-    assert f"  {rate} · {ideal} · {symbol} {condition}" in windows(card(snapshot(CODEX, window)))
+    assert f"    {symbol} {condition} · {rate} · {ideal}" in windows(card(snapshot(CODEX, window)))
     assert set(CONDITION_SYMBOLS.values()) == {"▲", "=", "▼"}
 
 
@@ -386,7 +429,9 @@ def provider_block(
     reads_of = healths(**({} if value is None else {name: value}))
     health_read = reads_of[HARNESS_PROVIDER[harness]]
     body = card(stored, harness, error=error, width=width, health=health_read).body
-    return " ".join(body.rsplit("\n\n", 1)[-1].split())
+    lines = body.splitlines()
+    first = next(i for i, line in enumerate(lines) if line[2:].startswith("provedor "))
+    return " ".join(" ".join(lines[first:]).split())
 
 
 @pytest.mark.parametrize("harness", list(PAGES))
