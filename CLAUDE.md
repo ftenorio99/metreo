@@ -14,3 +14,14 @@ No Claude Code, o ciclo da issue roda pela Fábrica nativa (plugin `fabrica-cc`,
 6. O usuário revisa e aprova o merge.
 
 O agente fala com o GitHub pela identidade do GitHub App da Fábrica: `fabrica-cc-gh` no lugar de `gh` e `fabrica-cc-git` para `push`, `fetch` e `pull`. Não use as skills `/fabrica:*` da Fábrica anterior neste repositório: as duas gerações usam as mesmas labels.
+
+### Testes na worktree com o sandbox
+O `.venv` fica só no checkout principal, com o pacote em modo editável: usado direto, ele testa o código da `main`. Se o `uv` não rodar na worktree por causa do sandbox (cache ou rede), use o ambiente do checkout principal com o `src/` da worktree na frente, a partir da raiz dela:
+
+```bash
+venv="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.venv/bin"
+PYTHONPATH=src "$venv/python" -m pytest
+"$venv/ruff" check . && "$venv/ruff" format --check .
+```
+
+A suíte inteira leva de 1 a 3 minutos. Se a issue muda dependências, o que depender delas fica com o CI do PR.
