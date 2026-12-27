@@ -178,6 +178,29 @@ def test_repository_respects_architecture_boundaries() -> None:
     assert all_violations == [], "\n".join(all_violations)
 
 
+def _imports_gi(source: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        else:
+            continue
+        if any(name.split(".")[0] == "gi" for name in names):
+            return True
+    return False
+
+
+def test_only_the_gnome_backend_imports_gi() -> None:
+    """Issue #67, CA20."""
+    found = [
+        path.relative_to(SRC_METREO_DIR).as_posix()
+        for path in sorted(SRC_METREO_DIR.rglob("*.py"))
+        if _imports_gi(path.read_text(encoding="utf-8"))
+    ]
+    assert found == ["interfaces/gnome/backend.py"]
+
+
 @pytest.mark.parametrize(
     ("module_name", "is_package", "source", "expected_target"),
     [
