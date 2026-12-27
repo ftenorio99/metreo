@@ -476,3 +476,16 @@ def test_entry_limit_on_write_is_reported_without_partial_write(state, monkeypat
     view = refresh()
     assert view.quota_error is view.incident_error is AlertError.STORAGE_LIMIT
     assert engine_files(state) == {}
+
+
+def test_read_without_quota_leaves_the_vault_alone_and_keeps_incidents(state, monkeypatch):
+    """Issue #67, CA11 e CA12: a leitura só dos incidentes."""
+    write_snapshot(state)
+    write_health(state)
+    refresh()
+    monkeypatch.setattr(
+        secret_store, "lookup_strict", lambda *a, **k: pytest.fail("o cofre foi consultado")
+    )
+    view = alerts.read(lambda: NOW, quota=False)
+    assert kinds(view) == [AlertKind.INCIDENT_OPENED]
+    assert (view.quota_error, view.incident_error) == (None, None)

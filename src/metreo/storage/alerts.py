@@ -83,22 +83,25 @@ def refresh(
         return AlertView(quota_error=failure, incident_error=failure)
 
 
-def read(clock: Callable[[], datetime]) -> AlertView:
-    """Os alertas e eventos que a última avaliação deixou, sem avaliar nem gravar."""
+def read(clock: Callable[[], datetime], *, quota: bool = True) -> AlertView:
+    """Os alertas e eventos que a última avaliação deixou, sem avaliar nem gravar.
+
+    Com `quota=False`, só os incidentes: `quota.json` não é lido e o cofre não é consultado.
+    """
     now = to_utc(clock(), "now")
     state = files.state_dir()
     directory = state / "alerts"
     reads = snapshots.read_all(state)
     health = provider_health.read_all(state)
 
-    key, quota, quota_error = None, (), None
+    key, found, quota_error = None, (), None
     try:
-        if (directory / _QUOTA).exists():
+        if quota and (directory / _QUOTA).exists():
             key = history_key.get_key(create=False)
             if key is None:
                 quota_error = AlertError.KEY_UNAVAILABLE
             else:
-                quota = _load(directory / _QUOTA, history_key.fingerprint(key))
+                found = _load(directory / _QUOTA, history_key.fingerprint(key))
     except OSError as error:
         quota_error = _classify(error)
 
@@ -107,7 +110,7 @@ def read(clock: Callable[[], datetime]) -> AlertView:
         incidents = _load(directory / _INCIDENTS, None)
     except OSError as error:
         incident_error = _classify(error)
-    return _view((*quota, *incidents), now, reads, health, key, quota_error, incident_error)
+    return _view((*found, *incidents), now, reads, health, key, quota_error, incident_error)
 
 
 def _key_for_refresh(state: Path) -> tuple[bytes | None, AlertError | None]:
