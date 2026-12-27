@@ -153,6 +153,15 @@ ALERT_TEXTS = {
     AlertKind.INCIDENT_OPENED: "incidente",
     AlertKind.PACE_DEFICIT: "déficit de ritmo",
 }
+ALERT_SYMBOLS = {
+    AlertKind.BLOCKED: "■",
+    AlertKind.QUOTA_CRITICAL: "✖",
+    AlertKind.INCIDENT_OPENED: "◆",
+    AlertKind.INCIDENT_SEVERITY_CHANGED: "◇",
+    AlertKind.INCIDENT_RESOLVED: "✓",
+    AlertKind.WINDOW_RENEWED: "●",
+    AlertKind.PACE_DEFICIT: "▼",
+}
 EVENT_TEXTS = ALERT_TEXTS | {
     AlertKind.INCIDENT_OPENED: "incidente aberto",
     AlertKind.INCIDENT_SEVERITY_CHANGED: "incidente mudou de severidade",
@@ -176,6 +185,18 @@ ALERT_ERROR_TEXTS = {
 }
 _ALERT_ORDER = tuple(ALERT_TEXTS)
 _SEVERITY_ORDER = tuple(SEVERITY_TEXTS)
+
+
+def alert_error_texts(
+    quota_error: str | None, incident_error: str | None, pace_error: str | None
+) -> list[str]:
+    """`domínio: motivo` de cada leitura de alertas que falhou, sem símbolo."""
+    errors = (
+        (QUOTA_UNAVAILABLE, quota_error),
+        (INCIDENTS_UNAVAILABLE, incident_error),
+        (PACE_UNAVAILABLE, pace_error),
+    )
+    return [f"{domain}: {ALERT_ERROR_TEXTS[error]}" for domain, error in errors if error]
 
 
 def ordered_alerts(active: Iterable[ActiveAlert]) -> list[ActiveAlert]:

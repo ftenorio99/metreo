@@ -16,11 +16,13 @@ from metreo.core.presentation import (
     HARNESS_NAMES,
     NEVER_COLLECTED,
     READ_ERROR_TEXTS,
+    SHORT_NAMES,
     STATE_TEXTS,
     format_duration,
     format_local,
     format_percent,
     metric_marks,
+    window_label,
 )
 from metreo.core.provider_health import HARNESS_PROVIDER, Provider, current_state
 from metreo.core.provider_health import to_dict as health_to_dict
@@ -36,14 +38,6 @@ from metreo.storage.provider_health import read_all as read_health
 from metreo.storage.snapshots import ReadError, SnapshotRead, read_all
 
 FORMAT_VERSION = 1
-
-# Harness -> nome em `--statusline` e em `--tmux`.
-_SHORT_NAMES = {
-    Harness.CLAUDE_CODE: ("Claude", "CC"),
-    Harness.CODEX_CLI: ("Codex", "CX"),
-    Harness.ANTIGRAVITY: ("Antigravity", "AG"),
-    Harness.OPENCODE_GO: ("OpenCode Go", "OC"),
-}
 
 Reads = Mapping[Harness, SnapshotRead]
 Health = Mapping[Provider, HealthRead]
@@ -69,14 +63,14 @@ def _compact_text(read: SnapshotRead, now: datetime, countdown: bool) -> str:
 
 def render_statusline(reads: Reads, now: datetime, health: Health | None = None) -> str:
     return " | ".join(
-        f"{_SHORT_NAMES[harness][0]} {_compact_text(read, now, countdown=True)}"
+        f"{SHORT_NAMES[harness][0]} {_compact_text(read, now, countdown=True)}"
         for harness, read in reads.items()
     )
 
 
 def render_tmux(reads: Reads, now: datetime, health: Health | None = None) -> str:
     return " | ".join(
-        f"{_SHORT_NAMES[harness][1]} {_compact_text(read, now, countdown=False)}"
+        f"{SHORT_NAMES[harness][1]} {_compact_text(read, now, countdown=False)}"
         for harness, read in reads.items()
     )
 
@@ -85,10 +79,8 @@ def _window_line(
     snapshot: CollectorSnapshot, metric: QuotaMetric, now: datetime, restrictive: bool
 ) -> str:
     identity = metric.identity
-    name = identity.window
-    if identity.limit_group != "default":
-        name = f"{identity.limit_group} {name}"
-    parts = [f"{name}: {format_percent(metric.remaining_percent, metric.precision)} restante"]
+    percent = format_percent(metric.remaining_percent, metric.precision)
+    parts = [f"{window_label(metric)}: {percent} restante"]
     if identity.resets_at is not None:
         if has_renewed(metric, now):
             parts.append(f"renovação já passou ({format_local(identity.resets_at)})")

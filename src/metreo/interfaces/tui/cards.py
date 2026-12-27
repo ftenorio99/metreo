@@ -16,13 +16,17 @@ from metreo.core.presentation import (
     FAILURE_TEXTS,
     FIRST_READ_COMMANDS,
     NEVER_COLLECTED,
+    NEVER_COLLECTED_SYMBOL,
+    READ_ERROR_SYMBOL,
     READ_ERROR_TEXTS,
     SOURCE_TEXTS,
+    STATE_SYMBOLS,
     STATE_TEXTS,
     format_duration,
     format_local,
     format_percent,
     metric_marks,
+    window_label,
     window_marks,
 )
 from metreo.core.provider_health import HARNESS_PROVIDER, HealthState
@@ -43,16 +47,6 @@ ALL_WINDOWS = "todas as janelas"
 _SEPARATOR = " · "
 _INDENT = "  "
 
-# Símbolos de uma coluna: o estado se lê sem depender de cor.
-STATE_SYMBOLS = {
-    CollectorStatus.OK: "●",
-    CollectorStatus.WAITING: "◌",
-    CollectorStatus.FAILED: "✗",
-    CollectorStatus.ABSENT: "∅",
-    CollectorStatus.DISABLED: "⊘",
-}
-NEVER_COLLECTED_SYMBOL = "○"
-READ_ERROR_SYMBOL = "!"
 MARK_SYMBOLS = {
     "bloqueado": "■",
     "bloqueio desconhecido": "□",
@@ -166,13 +160,6 @@ def _renewal(metric: QuotaMetric, now: datetime, *, labeled: bool) -> list[str]:
     return [f"renova em {moment}", f"faltam {countdown}"] if labeled else [moment, countdown]
 
 
-def _window_label(metric: QuotaMetric) -> str:
-    identity = metric.identity
-    if identity.limit_group == "default":
-        return identity.window
-    return f"{identity.limit_group} {identity.window}"
-
-
 def _highlight(snapshot: CollectorSnapshot, now: datetime, width: int) -> str:
     metric = most_restrictive(snapshot.metrics, now)
     if metric is None:
@@ -181,7 +168,7 @@ def _highlight(snapshot: CollectorSnapshot, now: datetime, width: int) -> str:
     else:
         pieces = [
             format_percent(metric.remaining_percent, metric.precision),
-            _window_label(metric),
+            window_label(metric),
             *_renewal(metric, now, labeled=True),
             *_marked(metric_marks(snapshot, metric, now)),
         ]
