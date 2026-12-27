@@ -4,7 +4,9 @@ import argparse
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
+import metreo
 from metreo import __version__
 from metreo.interfaces.cli import (
     alerts,
@@ -16,6 +18,9 @@ from metreo.interfaces.cli import (
     status,
 )
 from metreo.interfaces.cli.parser import ArgumentParser
+
+# O Python para o qual o Ubuntu compila o `gi` (ADR 0007).
+_SYSTEM_PYTHON = "/usr/bin/python3"
 
 _EXAMPLES = """\
 Exemplos:
@@ -120,6 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pace_options.add_argument("--off", action="store_true", help="desliga o alerta de ritmo")
     commands.add_parser("tui", help="painel interativo no terminal")
+    commands.add_parser("indicator", help="indicador no painel do GNOME")
     return parser
 
 
@@ -148,6 +154,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "tui":
         # A CLI não importa a TUI (ADR 0001): o processo é trocado, e só ele carrega o Textual.
         os.execv(sys.executable, [sys.executable, "-I", "-m", "metreo.interfaces.tui"])
+
+    if args.command == "indicator":
+        return _indicator()
 
     if args.command == "claude":
         if args.action == "install":
@@ -187,3 +196,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.help_parser.error(args.help_parser.missing_action)
     except SystemExit as exc:
         return int(exc.code)
+
+
+def _indicator() -> int:
+    """Troca o processo pelo Python do sistema, sem importar o pacote `gnome`."""
+    entry = Path(metreo.__file__).parent / "interfaces" / "gnome" / "__main__.py"
+    command = [_SYSTEM_PYTHON, "-I", str(entry), "--python", sys.executable]
+    try:
+        os.execv(_SYSTEM_PYTHON, command)
+    except OSError:
+        print(
+            "metreo: não foi possível executar /usr/bin/python3; "
+            "use `metreo tui` ou `metreo status`",
+            file=sys.stderr,
+        )
+    return 1
