@@ -18,6 +18,7 @@ Fundação do marco M1 em construção (Python 3.14 + `uv`, fronteira lógica en
   - [ADR 0004 — Persistência de histórico e deduplicação](docs/adr/0004-persistencia-historico-alertas.md) (status "proposto")
   - [ADR 0005 — Estado do motor de alertas](docs/adr/0005-estado-do-motor-de-alertas.md) (status "proposto")
   - [ADR 0006 — Avaliação e configuração dos alertas](docs/adr/0006-avaliacao-e-configuracao-dos-alertas.md) (status "proposto")
+  - [ADR 0007 — Indicador no painel do GNOME](docs/adr/0007-indicador-gnome.md) (status "proposto")
 
 ## Como executar os comandos
 
@@ -342,6 +343,36 @@ Com 104 colunas ou mais, os cartões ficam em 2 colunas. Ao sair, as coletas em 
 | 129 | `SIGHUP` |
 | 143 | `SIGTERM` |
 
+## Indicador no GNOME
+
+`metreo indicator` mostra no painel do Ubuntu/GNOME a franquia mais restritiva entre os quatro harnesses (como `Codex 12% 5h`) e, num menu nativo, o resumo de cada um, os [alertas](#alertas) ativos e os atalhos para abrir a TUI ou o `metreo status` num terminal novo.
+
+Precisa do Python 3.14 ou mais novo em `/usr/bin/python3`, da extensão `ubuntu-appindicators` e destes pacotes:
+
+```bash
+sudo apt install python3-gi gir1.2-ayatanaappindicator3-0.1
+uv run metreo indicator
+```
+
+Roda em primeiro plano, sem instalar serviço nem autostart, e sai por `Sair`, `SIGINT`, `SIGTERM` ou `SIGHUP`. Só há um por sessão.
+
+**Origem e idade dos dados:** o indicador só lê o que já foi gravado. Não coleta, não avalia alertas e não usa a rede: os números vêm das coletas, da TUI e da statusline do Claude Code. Sem nenhuma delas rodando, a leitura envelhece, ganha a marca `antigo`, e o submenu de cada harness diz há quanto tempo foi a última leitura válida. Os snapshots e a saúde são relidos a cada 30 s; os alertas, quando o estado muda ou a cada 5 min.
+
+**Sem a extensão:** o indicador continua rodando, avisa no stderr que o painel não aceita indicadores e aparece sozinho quando o serviço voltar. Enquanto isso, use `metreo tui` ou `metreo status`.
+
+**Sem a chave:** os alertas de franquia dependem da chave do histórico, lida do cofre de segredos e nunca criada pelo indicador. Sem ela (ou com o cofre bloqueado, que pode pedir a senha), o menu avisa, mostra o resto e só volta a consultar o cofre depois de 10 min ou em `Tentar ler os alertas de franquia de novo`.
+
+**Para iniciar com a sessão**, se quiser, crie você mesmo `~/.config/autostart/metreo-indicator.desktop`, com o caminho absoluto do `metreo` do seu ambiente:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=METREO
+Comment=Franquia dos harnesses no painel
+Exec=/home/SEU_USUARIO/metreo/.venv/bin/metreo indicator
+Terminal=false
+```
+
 ## Recuperação de estado local
 
 Os arquivos de estado ficam em `$XDG_STATE_HOME/metreo/`, ou em `~/.local/state/metreo/`
@@ -444,7 +475,13 @@ src/metreo/
     │   ├── app.py           # App Textual: teclas, temporizadores e layout
     │   ├── cards.py         # Texto do cartão de cada harness
     │   └── collection.py    # Subprocessos de coleta e de consulta de saúde
-    └── gnome/               # Espaço reservado para o indicador GNOME (M4/F12)
+    └── gnome/               # Indicador no painel do GNOME (`metreo indicator`)
+        ├── __main__.py      # Entrada pelo Python do sistema, mensagens e códigos de saída
+        ├── backend.py       # GTK 3, AyatanaAppIndicator3 e D-Bus
+        ├── indicator.py     # Ciclo de leitura, diferença entre modelos e ações
+        ├── menu.py          # Rótulo, ícone e itens a partir de uma leitura
+        ├── state.py         # Leitura do estado e quando reler os alertas
+        └── terminal.py      # Abre a TUI ou o `status` num terminal
 ```
 
 ## Desenvolvimento

@@ -31,6 +31,23 @@ HARNESS_NAMES = {
     Harness.ANTIGRAVITY: "Antigravity",
     Harness.OPENCODE_GO: "OpenCode Go",
 }
+# Nomes curtos: o primeiro é o do `--statusline` e do rótulo do indicador; o segundo, do `--tmux`.
+SHORT_NAMES = {
+    Harness.CLAUDE_CODE: ("Claude", "CC"),
+    Harness.CODEX_CLI: ("Codex", "CX"),
+    Harness.ANTIGRAVITY: ("Antigravity", "AG"),
+    Harness.OPENCODE_GO: ("OpenCode Go", "OC"),
+}
+# Símbolos de uma coluna: o estado se lê sem depender de cor.
+STATE_SYMBOLS = {
+    CollectorStatus.OK: "●",
+    CollectorStatus.WAITING: "◌",
+    CollectorStatus.FAILED: "✗",
+    CollectorStatus.ABSENT: "∅",
+    CollectorStatus.DISABLED: "⊘",
+}
+NEVER_COLLECTED_SYMBOL = "○"
+READ_ERROR_SYMBOL = "!"
 # Comando que gera a primeira leitura de cada harness.
 FIRST_READ_COMMANDS = {
     Harness.CLAUDE_CODE: "metreo claude install",
@@ -118,6 +135,14 @@ def format_duration(delta: timedelta) -> str:
 def format_local(moment: datetime) -> str:
     """Horário local absoluto."""
     return moment.astimezone().strftime("%d/%m/%Y %H:%M")
+
+
+def window_label(metric: QuotaMetric) -> str:
+    """A janela, com o grupo de limites antes dela quando não é o `default`."""
+    identity = metric.identity
+    if identity.limit_group == "default":
+        return identity.window
+    return f"{identity.limit_group} {identity.window}"
 
 
 def metric_marks(snapshot: CollectorSnapshot, metric: QuotaMetric, now: datetime) -> list[str]:

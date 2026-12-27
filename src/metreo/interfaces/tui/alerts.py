@@ -13,13 +13,11 @@ from textual.content import Content
 
 from metreo.core.alerts import AlertKind, AlertView
 from metreo.intelligence.presentation import (
-    ALERT_ERROR_TEXTS,
+    ALERT_SYMBOLS,
     EVENTS_INCOMPLETE,
-    INCIDENTS_UNAVAILABLE,
     NO_ACTIVE_ALERTS,
     NO_EVENTS,
-    PACE_UNAVAILABLE,
-    QUOTA_UNAVAILABLE,
+    alert_error_texts,
     alert_pieces,
     event_pieces,
     ordered_alerts,
@@ -31,15 +29,6 @@ BLOCK_LIMIT = 5
 BLOCK_TITLE = "a Alertas"
 READING = "lendo alertas…"
 INTERNAL_ERROR = "! alertas: erro interno"
-_SYMBOLS = {
-    AlertKind.BLOCKED: "■",
-    AlertKind.QUOTA_CRITICAL: "✖",
-    AlertKind.INCIDENT_OPENED: "◆",
-    AlertKind.INCIDENT_SEVERITY_CHANGED: "◇",
-    AlertKind.INCIDENT_RESOLVED: "✓",
-    AlertKind.WINDOW_RENEWED: "●",
-    AlertKind.PACE_DEFICIT: "▼",
-}
 # A cor só reforça o símbolo e o texto do tipo.
 _COLORS = {"■": "ansi_red", "✖": "ansi_red", "!": "ansi_red", "●": "ansi_green"}
 _COLORS |= dict.fromkeys("◆◇▼", "ansi_yellow")
@@ -112,21 +101,14 @@ def _line(text: str) -> Content:
 
 
 def _item(kind: AlertKind, pieces: list[str]) -> Content:
-    return _line(f"{_SYMBOLS[kind]} {' · '.join(pieces)}")
+    return _line(f"{ALERT_SYMBOLS[kind]} {' · '.join(pieces)}")
 
 
 def _error_lines(reading: Reading) -> list[Content]:
     view = reading.view
-    errors = (
-        (QUOTA_UNAVAILABLE, view.quota_error),
-        (INCIDENTS_UNAVAILABLE, view.incident_error),
-        (PACE_UNAVAILABLE, reading.pace_error and reading.pace_error.value),
-    )
-    lines = []
-    for domain, error in errors:
-        if error is not None:
-            lines.append(_line(f"! {domain}: {ALERT_ERROR_TEXTS[error]}"))
-    return lines
+    pace_error = reading.pace_error and reading.pace_error.value
+    texts = alert_error_texts(view.quota_error, view.incident_error, pace_error)
+    return [_line(f"! {text}") for text in texts]
 
 
 def _active_lines(reading: Reading, limit: int | None) -> list[Content]:
