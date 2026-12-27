@@ -201,11 +201,15 @@ def test_submenu_details_one_item_per_line() -> None:
         "falha na coleta (tempo esgotado)",
         f"renova em {resets} (faltam 2h13m)",
     ]
-    assert lines[2].startswith("ICS indisponível · ") or lines[2].startswith("ICS ")
+    assert lines[2] == "ICS indisponível · sem leitura válida"
     assert lines[3:] == [
         "provedor OpenAI: operacional",
         f"última leitura válida: {format_local(success)} (há 3m)",
     ]
+
+    # 12% até a renovação, em 2h13m de uma janela de 5h.
+    calculated = submenu(menu.build(reading(codex_cli=one(CODEX))))
+    assert "ICS 5,4 %/h · saldo ideal 44,3% · contenção -32,3 pp" in calculated
 
     renewed = one(CODEX, resets_in=-timedelta(minutes=1))
     assert "renovação já passou" in submenu(menu.build(reading(codex_cli=renewed)))
