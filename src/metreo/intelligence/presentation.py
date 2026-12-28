@@ -147,6 +147,7 @@ EVENTS_INCOMPLETE = "os eventos podem estar incompletos"
 QUOTA_UNAVAILABLE = "alertas de franquia indisponíveis"
 INCIDENTS_UNAVAILABLE = "alertas de incidente indisponíveis"
 PACE_UNAVAILABLE = "limiar de ritmo indisponível"
+INVALID_DEFICIT = "o limiar deve ser um número maior que 1 e no máximo 100 (ex.: 1.5)"
 ALERT_TEXTS = {
     AlertKind.BLOCKED: "bloqueio",
     AlertKind.QUOTA_CRITICAL: "franquia crítica",
@@ -197,6 +198,14 @@ def alert_error_texts(
         (PACE_UNAVAILABLE, pace_error),
     )
     return [f"{domain}: {ALERT_ERROR_TEXTS[error]}" for domain, error in errors if error]
+
+
+def pace_status_text(threshold: float | None) -> str:
+    """A situação do alerta de ritmo, com vírgula decimal."""
+    if threshold is None:
+        return "alerta de ritmo: desligado"
+    value = str(threshold).removesuffix(".0").replace(".", ",")
+    return f"alerta de ritmo: ligado, com déficit a partir de {value} pp"
 
 
 def ordered_alerts(active: Iterable[ActiveAlert]) -> list[ActiveAlert]:

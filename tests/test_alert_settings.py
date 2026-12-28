@@ -71,3 +71,17 @@ def test_failed_write_keeps_the_previous_value(path, monkeypatch):
     with pytest.raises(records.StorageError):
         alert_settings.save(20)
     assert alert_settings.load() == 10
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("1.5", 1.5),
+        ("1.01", 1.01),
+        ("100", 100.0),
+        *((text, None) for text in ("", "1", "100.01", "0", "-5", "abc", "nan", "inf", "1,5")),
+    ],
+)
+def test_parse_accepts_only_a_valid_threshold_with_a_decimal_point(text, value):
+    """#69, CA6 e CA21: a regra comum à CLI e à TUI."""
+    assert alert_settings.parse(text) == value
