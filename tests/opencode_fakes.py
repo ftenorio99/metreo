@@ -160,6 +160,11 @@ class FakeServer(http.server.ThreadingHTTPServer):
         self.arrived = threading.Event()
         self._thread = threading.Thread(target=self.serve_forever, daemon=True)
 
+    def handle_error(self, request: object, client_address: object) -> None:
+        # O cliente fecha sem ler o corpo de um erro; o traceback sujaria o stderr do teste.
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
     def __enter__(self) -> FakeServer:
         self._thread.start()
         return self

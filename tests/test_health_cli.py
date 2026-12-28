@@ -20,7 +20,7 @@ from metreo.core.provider_health import HealthState, Provider, QueryResult
 from metreo.core.snapshot import FailureReason, Harness
 from metreo.interfaces.cli import health
 from metreo.interfaces.cli.main import main
-from metreo.storage import files, provider_health
+from metreo.storage import cooldown, files, provider_health
 from metreo.storage.snapshots import ReadError
 from opencode_fakes import clear_proxies
 from provider_fakes import NOW, StatusServer, statuspage_incident
@@ -332,3 +332,134 @@ def test_ca23_inaccessible_state_names_the_provider_and_the_reason(server, capsy
     code, err = run(capsys, "--provider", "opencode")
     assert code == 1 and "health: opencode:" in err and "(unreadable)" in err
     assert server.requests == []
+
+
+# Issue #70: cooldown de 429 --------------------------------------------------------------
+
+
+def adiada(provider: str, left: int) -> str:
+    return (
+        f"health: {provider}: consulta adiada: limite de requisições atingido (http_429); "
+        f"nova tentativa em {left} s\n"
+    )
+
+
+def cooldown_of(provider: Provider) -> Path:
+    return provider_health.directory(state(), provider) / "cooldown.json"
+
+
+@pytest.mark.parametrize(
+    ("provider", "size"),
+    [("anthropic", 10), ("openai", 1_100_000), ("opencode", 10)],
+)
+def test_429_stops_the_provider_and_starts_the_cooldown(server, capsys, provider, size):
+    server.statuses[f"/{provider}/0"] = 429
+    server.bodies[f"/{provider}/0"] = {"x": "a" * size}
+    code, err = run(capsys, "--provider", provider)
+    assert (code, err) == (1, f"health: {provider}: falha na consulta (http_error)\n")
+    assert server.paths() == [f"/{provider}/0"]
+    assert cooldown_of(Provider(provider)).exists()
+    assert stored(Provider(provider)).failure_reason is FailureReason.HTTP_ERROR
+
+
+def test_429_on_the_second_request_also_starts_the_cooldown(server, capsys):
+    server.statuses["/openai/1"] = 429
+    assert run(capsys, "--provider", "openai")[0] == 1
+    assert cooldown_of(Provider.OPENAI).exists()
+
+
+@pytest.mark.parametrize("status", [302, 401, 403, 404, 500, 503])
+def test_other_statuses_do_not_start_a_cooldown(server, capsys, status):
+    server.statuses["/opencode/0"] = status
+    assert run(capsys, "--provider", "opencode")[0] == 1
+    assert not cooldown_of(Provider.OPENCODE).exists()
+
+
+def test_cooldown_lasts_300_seconds_and_keeps_the_record(server, capsys):
+    server.bodies["/anthropic/1"]["incidents"] = [statuspage_incident()]
+    server.bodies["/anthropic/0"]["components"][0]["status"] = "partial_outage"
+    assert at(NOW, server, "anthropic") == 0
+    valid = stored(Provider.ANTHROPIC)
+
+    server.statuses["/anthropic/0"] = 429
+    start = NOW + timedelta(seconds=200)
+    assert at(start, server, "anthropic") == 1
+    limited = stored(Provider.ANTHROPIC)
+    assert limited.result is QueryResult.FAILED
+    assert (limited.state, limited.incidents, limited.last_success_at) == (
+        valid.state,
+        valid.incidents,
+        valid.last_success_at,
+    )
+
+    del server.statuses["/anthropic/0"]
+    server.requests.clear()
+    content = path_of(Provider.ANTHROPIC).read_bytes()
+    capsys.readouterr()
+    for moment, left in ((0, 300), (0.5, 300), (299, 1)):
+        for force in (False, True):
+            assert at(start + timedelta(seconds=moment), server, "anthropic", force) == 1
+            assert capsys.readouterr().err == adiada("anthropic", left)
+    assert server.requests == []
+    assert path_of(Provider.ANTHROPIC).read_bytes() == content
+
+    assert at(start + timedelta(seconds=300), server, "anthropic") == 0
+    assert stored(Provider.ANTHROPIC).result is QueryResult.OK
+    assert len(server.requests) == 2
+
+
+def test_429_without_a_previous_reading_is_unknown(server, capsys):
+    server.statuses["/opencode/0"] = 429
+    assert run(capsys, "--provider", "opencode")[0] == 1
+    assert stored(Provider.OPENCODE).state is HealthState.UNKNOWN
+
+
+def test_cooldown_of_one_provider_does_not_stop_the_others(server, capsys):
+    server.statuses["/anthropic/0"] = 429
+    assert run(capsys, "--provider", "anthropic")[0] == 1
+    content = path_of(Provider.ANTHROPIC).read_bytes()
+    server.requests.clear()
+
+    code, err = run(capsys, "--force")
+    assert (code, err.startswith("health: anthropic: consulta adiada")) == (1, True)
+    assert server.paths() == ["/openai/0", "/openai/1", "/opencode/0"]
+    assert path_of(Provider.ANTHROPIC).read_bytes() == content
+    assert stored(Provider.OPENAI).result is QueryResult.OK
+
+
+def test_cooldown_of_another_endpoint_does_not_apply(server, capsys):
+    directory = provider_health.directory(state(), Provider.OPENCODE)
+    files.ensure_private_dir(directory)
+    cooldown.start(directory, ("https://outro.invalid/",), NOW)
+    assert at(NOW, server) == 0
+    assert len(server.requests) == 1
+
+
+def test_invalid_cooldown_is_ignored_and_replaced(server, capsys):
+    directory = provider_health.directory(state(), Provider.OPENCODE)
+    files.ensure_private_dir(directory)
+    cooldown_of(Provider.OPENCODE).write_bytes(b"{")
+    server.statuses["/opencode/0"] = 429
+    assert at(NOW, server) == 1
+    assert len(server.requests) == 1
+    assert cooldown.active_until(directory, server.source(Provider.OPENCODE).urls, NOW)
+
+
+def test_unreadable_cooldown_exits_1_without_a_request(server, capsys):
+    cooldown_of(Provider.OPENCODE).mkdir(parents=True)
+    code, err = run(capsys, "--provider", "opencode")
+    assert code == 1
+    assert err == "health: opencode: não foi possível acessar o estado do METREO (unreadable)\n"
+    assert server.requests == []
+
+
+def test_unwritable_cooldown_exits_1_with_the_state_message(server, capsys, monkeypatch):
+    def denied(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr(cooldown, "write_entries", denied)
+    server.statuses["/opencode/0"] = 429
+    code, err = run(capsys, "--provider", "opencode")
+    assert code == 1
+    assert err == "health: opencode: não foi possível acessar o estado do METREO (unreadable)\n"
+    assert stored(Provider.OPENCODE).failure_reason is FailureReason.HTTP_ERROR

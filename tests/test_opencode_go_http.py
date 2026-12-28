@@ -148,17 +148,47 @@ def test_ca10_body_limit(content_length):
 # CA11 ------------------------------------------------------------------------------------
 
 
-def test_ca11_redirect_is_never_followed():
+@pytest.mark.parametrize("origin", ["mesma", "outra"])
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_ca11_redirect_is_never_followed(status, origin):
+    """Também o CA13 da issue #70: o corpo, mesmo acima do limite, não muda o motivo."""
     with FakeServer(json_responder()) as target:
 
         def redirect(handler: Handler) -> None:
-            handler.send(302, b"", {"Location": target.url})
+            location = target.url if origin == "outra" else "/destino"
+            handler.send(status, b"a" * 1_048_577, {"Location": location})
 
         with FakeServer(redirect) as server:
             failure = failure_of(server.route)
     assert failure.reason is FailureReason.HTTP_ERROR
-    assert len(server.requests) == 1
+    assert [request["path"] for request in server.requests] == ["/inference/go/v1/usage"]
     assert target.requests == []
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (401, FailureReason.AUTH_ERROR),
+        (429, FailureReason.HTTP_ERROR),
+        (500, FailureReason.HTTP_ERROR),
+    ],
+)
+def test_error_body_is_never_read(status, reason):
+    """Issue #70, CA14: o corpo anunciado nunca chega, e o motivo vem do status."""
+
+    def headers_only(handler: Handler) -> None:
+        handler.send_response(status)
+        handler.send_header("Content-Length", "2000000")
+        handler.end_headers()
+        handler.wfile.flush()
+        handler.server.release.wait(10)
+
+    with FakeServer(headers_only) as server:
+        started = time.monotonic()
+        failure = failure_of(server.route, socket_timeout=5)
+        assert time.monotonic() - started < 3
+    assert failure.reason is reason
+    assert failure.rate_limited is (status == 429)
 
 
 # CA12 ------------------------------------------------------------------------------------

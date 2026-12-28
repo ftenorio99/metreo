@@ -1,6 +1,8 @@
 """Conversão e rede das páginas de status (issue #14)."""
 
+import json
 import time
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -8,9 +10,15 @@ import pytest
 from metreo import __version__
 from metreo.collectors import provider_status
 from metreo.collectors.provider_status import SOURCES, ProviderStatusFailure, fetch_health
-from metreo.core.provider_health import HealthState, Provider, Scope, Severity
+from metreo.core.provider_health import HealthState, Provider, QueryResult, Scope, Severity
 from metreo.core.snapshot import FailureReason
-from opencode_fakes import clear_proxies, closed_port
+from opencode_fakes import (
+    FakeServer,
+    Handler,
+    clear_proxies,
+    closed_port,
+    json_responder,
+)
 from provider_fakes import (
     CLAUDE_API,
     CLAUDE_CODE,
@@ -360,3 +368,50 @@ def test_network_error(server):
     )
     reason = reason_of(lambda: fetch_health(closed, attempted_at=NOW))
     assert reason is FailureReason.NETWORK_ERROR
+
+
+@pytest.mark.parametrize("origin", ["mesma", "outra"])
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_redirect_is_never_followed(status, origin):
+    """Issue #70, CA13."""
+    with FakeServer(json_responder()) as target:
+
+        def redirect(handler: Handler) -> None:
+            location = target.url if origin == "outra" else "/destino"
+            handler.send(status, b"a" * 1_048_577, {"Location": location})
+
+        with FakeServer(redirect) as server:
+            source = replace(SOURCES[Provider.OPENCODE], urls=(server.url,))
+            reason = reason_of(lambda: fetch_health(source, attempted_at=NOW))
+    assert reason is FailureReason.HTTP_ERROR
+    assert len(server.requests) == 1
+    assert target.requests == []
+
+
+@pytest.mark.parametrize("content_length", [True, False])
+def test_body_limit_is_exact(content_length):
+    """Issue #70, CA14."""
+    source = SOURCES[Provider.OPENCODE]
+    document = bodies()["/opencode/0"]
+
+    def sized(size: int):
+        empty = len(json.dumps({**document, "x": ""}))
+        body = json.dumps({**document, "x": "a" * (size - empty)}).encode()
+        assert len(body) == size
+
+        def respond(handler: Handler) -> None:
+            handler.send_response(200)
+            if content_length:
+                handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+            handler.close_connection = True
+
+        return respond
+
+    with FakeServer(sized(1_048_576)) as server:
+        target = replace(source, urls=(server.url,))
+        assert fetch_health(target, attempted_at=NOW, now=lambda: NOW).result is QueryResult.OK
+        server.responder = sized(1_048_577)
+        reason = reason_of(lambda: fetch_health(target, attempted_at=NOW))
+    assert reason is FailureReason.INVALID_RESPONSE

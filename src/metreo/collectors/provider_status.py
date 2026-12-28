@@ -36,9 +36,10 @@ OPENCODE_STALE_AFTER = timedelta(minutes=3)
 class ProviderStatusFailure(Exception):
     """Falha da consulta, com motivo fixo do METREO e nenhum texto da fonte."""
 
-    def __init__(self, reason: FailureReason) -> None:
+    def __init__(self, reason: FailureReason, rate_limited: bool = False) -> None:
         super().__init__(reason.value)
         self.reason = reason
+        self.rate_limited = rate_limited
 
 
 type Reading = tuple[HealthState, list[ProviderIncident]]
@@ -293,7 +294,7 @@ def fetch_health(
 ) -> ProviderHealth:
     """Faz todas as requisições da fonte; se uma falha, a consulta inteira falha."""
     bodies = []
-    failure: FailureReason | None = None
+    failure: ProviderStatusFailure | None = None
     try:
         for url in source.urls:
             body, received_at = http_json.get_json(
@@ -305,9 +306,9 @@ def fetch_health(
             )
             bodies.append(body)
     except http_json.HttpJsonFailure as error:
-        failure = error.reason
+        failure = ProviderStatusFailure(error.reason, error.status == 429)
     if failure is not None:
-        raise ProviderStatusFailure(failure)
+        raise failure
 
     state, incidents = source.convert(tuple(bodies), source, received_at)
     return ProviderHealth(
