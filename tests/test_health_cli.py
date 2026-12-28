@@ -223,7 +223,9 @@ def test_ca23_messages_carry_no_source_text(server, capsys):
 
 
 # Sem `with`: encerrar o servidor soltaria a requisição antes de o processo sair.
+# `os.write`, e não `print`: com a trava do stdout presa pela thread, a saída abortaria.
 _CHILD = """
+import os
 import sys
 import threading
 from provider_fakes import StatusServer
@@ -232,7 +234,7 @@ from metreo.interfaces.cli import health
 server = StatusServer().__enter__()
 server.hanging.add("/opencode/0")
 threading.Thread(
-    target=lambda: (server.arrived.wait(10), print("pronto", flush=True)), daemon=True
+    target=lambda: (server.arrived.wait(10), os.write(1, b"pronto\\n")), daemon=True
 ).start()
 sys.exit(health.collect("opencode", True, sources=server.sources))
 """
