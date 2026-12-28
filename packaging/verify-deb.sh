@@ -37,20 +37,20 @@ expected_version() {
     echo "$(project_version "$1")+git$date.${sha:0:12}"
 }
 
-ca1_versao_e_origem_do_pacote() {
+ca1_package_version_and_source() {
     # Uma mudança pendente e um arquivo não versionado não podem entrar.
     echo '# nao-commitado' >>"$repo/src/metreo/__init__.py"
-    echo '# nao-versionado' >"$repo/src/metreo/zz_nao_versionado.py"
+    echo '# nao-versionado' >"$repo/src/metreo/zz_untracked.py"
     make -C "$repo" --no-print-directory deb
     new_version=$(expected_version "$head")
     new_deb=$repo/dist/metreo_${new_version}_all.deb
     [ -f "$new_deb" ] || fail "não há $new_deb: $(ls "$repo/dist")"
     dpkg-deb -x "$new_deb" "$work/root"
-    [ ! -e "$work/root/usr/lib/metreo/lib/python3.14/site-packages/metreo/zz_nao_versionado.py" ] ||
+    [ ! -e "$work/root/usr/lib/metreo/lib/python3.14/site-packages/metreo/zz_untracked.py" ] ||
         fail "o arquivo não versionado entrou no pacote"
     ! grep -rq 'nao-commitado' "$work/root" || fail "a mudança não commitada entrou no pacote"
     git -C "$repo" checkout -q -- src
-    rm "$repo/src/metreo/zz_nao_versionado.py"
+    rm "$repo/src/metreo/zz_untracked.py"
 
     make -C "$repo" --no-print-directory deb REF="$old"
     old_version=$(expected_version "$old")
@@ -63,7 +63,7 @@ ca1_versao_e_origem_do_pacote() {
     [ "$(ls "$repo/dist")" = "$before" ] || fail "REF inexistente deixou arquivo em dist/"
 }
 
-ca2_build_reproduzivel() {
+ca2_reproducible_build() {
     local abbrev
     for abbrev in 7 20; do
         mkdir -p "$work/tmp-$abbrev"
@@ -120,7 +120,7 @@ lock.write_text("[[package]]".join([head, *blocks]))
 EOF
 }
 
-ca3_dependencias_travadas() {
+ca3_locked_dependencies() {
     git -C "$repo" show "$head:uv.lock" >"$work/uv.lock"
     python3 - "$work/uv.lock" "$work/root/usr/lib/metreo/lib/python3.14/site-packages" <<'EOF'
 import re
@@ -168,7 +168,7 @@ EOF
     expect_build_failure 'há código compilado' add_compiled_dependency
 }
 
-ca4_conteudo_do_pacote() {
+ca4_package_contents() {
     dpkg-deb --fsys-tarfile "$new_deb" >"$work/data.tar"
     python3 - "$work/data.tar" <<'EOF'
 import sys
@@ -249,32 +249,34 @@ start_container() {
     docker network disconnect bridge "$container"
 }
 
-ca10_atualizacao_e_downgrade() {
-    local home before log which options version
+ca10_upgrade_and_downgrade() {
+    local home before log which options version commit
     home=$(new_home)
-    as_user "$home" seed com-anterior
+    as_user "$home" seed with-previous
     before=$(as_user "$home" fingerprint)
     for which in new old new; do
         options=--no-install-recommends
         version=$new_version
+        commit=$head
         if [ "$which" = old ]; then
             options="$options --allow-downgrades"
             version=$old_version
+            commit=$old
         fi
         log=$(apt_install "$which" "$options")
         echo "$log"
         ! grep -qF "$REMOVAL_LINE" <<<"$log" || fail "a troca de versão imprimiu a linha do remove"
         [ "$(as_root dpkg-query -W -f '${Version}' metreo)" = "$version" ] || fail "versão do dpkg"
-        as_user "$home" ca10_versao_instalada "$(project_version "$head")"
+        as_user "$home" ca10_installed_version "$(project_version "$commit")"
         [ "$(as_user "$home" fingerprint)" = "$before" ] || fail "o estado mudou"
     done
 }
 
-ca5_a_ca9_no_pacote_instalado() {
-    as_user "$(new_home)" ca5_comando_e_versao "$(project_version "$head")"
-    as_user "$(new_home)" ca6_consultas_sem_rede_e_sem_estado
-    as_user "$(new_home)" ca7_tui_num_pseudo_terminal
-    as_user "$(new_home)" ca8_indicador_sem_gi
+ca5_to_ca9_on_installed_package() {
+    as_user "$(new_home)" ca5_command_and_version "$(project_version "$head")"
+    as_user "$(new_home)" ca6_queries_without_network_or_state
+    as_user "$(new_home)" ca7_tui_in_pseudo_terminal
+    as_user "$(new_home)" ca8_indicator_without_gi
     as_root mkdir -p /usr/lib/python3/dist-packages/gi
     # Sem o `-i`, o `docker exec` não lê o heredoc.
     docker exec -i "$container" sh -c 'cat >/usr/lib/python3/dist-packages/gi/__init__.py' <<'EOF'
@@ -286,16 +288,16 @@ with open(os.path.join(os.environ["HOME"], "indicator-argv.json"), "w") as recor
     json.dump(sys.argv, record)
 raise ImportError("gi falso da verificação")
 EOF
-    as_user "$(new_home)" ca8_python_do_indicador
+    as_user "$(new_home)" ca8_indicator_python
     as_root rm -rf /usr/lib/python3/dist-packages/gi
-    as_user "$(new_home)" ca9_instalacao_da_captura
+    as_user "$(new_home)" ca9_capture_install
 }
 
-ca11_remocao_e_purge() {
+ca11_remove_and_purge() {
     local action kind log
     declare -A home before
     for action in remove purge; do
-        for kind in com-anterior sozinho; do
+        for kind in with-previous standalone; do
             home[$kind]=$(new_home)
             as_user "${home[$kind]}" seed "$kind"
             before[$kind]=$(as_user "${home[$kind]}" fingerprint)
@@ -308,8 +310,8 @@ ca11_remocao_e_purge() {
         as_root sh -c '! test -e /usr/bin/metreo && ! test -L /usr/bin/metreo' ||
             fail "$action: sobrou /usr/bin/metreo"
         as_root sh -c '! test -e /usr/lib/metreo' || fail "$action: sobrou /usr/lib/metreo"
-        for kind in com-anterior sozinho; do
-            as_user "${home[$kind]}" ca11_statusline_depois_da_remocao "$kind"
+        for kind in with-previous standalone; do
+            as_user "${home[$kind]}" ca11_statusline_after_removal "$kind"
             [ "$(as_user "${home[$kind]}" fingerprint)" = "${before[$kind]}" ] ||
                 fail "$action: o estado ou o settings.json mudou"
         done
@@ -317,12 +319,12 @@ ca11_remocao_e_purge() {
     done
 }
 
-ca1_versao_e_origem_do_pacote
-ca2_build_reproduzivel
-ca3_dependencias_travadas
-ca4_conteudo_do_pacote
+ca1_package_version_and_source
+ca2_reproducible_build
+ca3_locked_dependencies
+ca4_package_contents
 start_container
-ca10_atualizacao_e_downgrade
-ca5_a_ca9_no_pacote_instalado
-ca11_remocao_e_purge
+ca10_upgrade_and_downgrade
+ca5_to_ca9_on_installed_package
+ca11_remove_and_purge
 echo "Pacote verificado: $new_version"

@@ -71,7 +71,7 @@ def install_capture(previous: str | None) -> str:
 # --- CA5 a CA9 --------------------------------------------------------------
 
 
-def ca5_comando_e_versao(version: str) -> None:
+def ca5_command_and_version(version: str) -> None:
     found = run(["/bin/sh", "-c", "command -v metreo"])
     check(found.stdout.decode().strip() == METREO, f"command -v metreo: {found.stdout!r}")
     expected = f"metreo {version}\n".encode()
@@ -82,7 +82,7 @@ def ca5_comando_e_versao(version: str) -> None:
         check(expect_success(shadowed) == expected, "o metreo.py falso mudou a resposta")
 
 
-def ca6_consultas_sem_rede_e_sem_estado() -> None:
+def ca6_queries_without_network_or_state() -> None:
     check(not Path(os.environ["XDG_STATE_HOME"], "metreo").exists(), "já havia estado")
     expect_success(metreo("status"))
     expect_success(metreo("status", "--statusline"))
@@ -91,7 +91,7 @@ def ca6_consultas_sem_rede_e_sem_estado() -> None:
     expect_success(metreo("alerts"))
 
 
-def ca7_tui_num_pseudo_terminal() -> None:
+def ca7_tui_in_pseudo_terminal() -> None:
     pid, terminal = pty.fork()
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 160, 0, 0))
@@ -120,7 +120,7 @@ def ca7_tui_num_pseudo_terminal() -> None:
     check(status == 0, f"a TUI não saiu com 0 depois de `q`: {status}")
 
 
-def ca8_indicador_sem_gi() -> None:
+def ca8_indicator_without_gi() -> None:
     check(run(["/usr/bin/python3", "-I", "-c", "import gi"]).returncode != 0, "há um `gi`")
     result = metreo("indicator")
     error = result.stderr.decode(errors="replace")
@@ -130,7 +130,7 @@ def ca8_indicador_sem_gi() -> None:
     check("Traceback" not in error, error)
 
 
-def ca8_python_do_indicador() -> None:
+def ca8_indicator_python() -> None:
     """Com um `gi` falso, posto pelo `verify-deb.sh`, que anota o `argv` do indicador."""
     record = Path.home() / "indicator-argv.json"
     record.unlink(missing_ok=True)
@@ -140,7 +140,7 @@ def ca8_python_do_indicador() -> None:
     check(arguments[1:] == ["--python", PYTHON], f"argumentos do indicador: {arguments}")
 
 
-def ca9_instalacao_da_captura() -> None:
+def ca9_capture_install() -> None:
     installed = install_capture(PREVIOUS)
     check(f"'{PYTHON}' -I -m metreo claude statusline" in installed, f"comando: {installed}")
     check(PREVIOUS in installed, "o comando anterior se perdeu")
@@ -157,11 +157,11 @@ def ca9_instalacao_da_captura() -> None:
 
 
 def seed(kind: str) -> None:
-    """Instala a captura e deixa estado em disco. `kind`: `com-anterior` ou `sozinho`."""
-    command = install_capture(PREVIOUS if kind == "com-anterior" else None)
+    """Instala a captura e deixa estado em disco. `kind`: `with-previous` ou `standalone`."""
+    command = install_capture(PREVIOUS if kind == "with-previous" else None)
     run(["/bin/sh", "-c", command], input=b'{"session_id": "verificacao"}')
     state = Path(os.environ["XDG_STATE_HOME"], "metreo")
-    (state / "marca").write_bytes(b"estado do usuario\n")
+    (state / "marker").write_bytes(b"estado do usuario\n")
 
 
 def fingerprint() -> None:
@@ -173,17 +173,17 @@ def fingerprint() -> None:
         print(hashlib.sha256(path.read_bytes()).hexdigest(), path)
 
 
-def ca10_versao_instalada(version: str) -> None:
+def ca10_installed_version(version: str) -> None:
     check(expect_success(metreo("--version")) == f"metreo {version}\n".encode(), "versão")
     check(os.access(PYTHON, os.X_OK), f"{PYTHON} sumiu")
     check(f"'{PYTHON}'" in statusline_command(), "o settings.json não aponta para o pacote")
 
 
-def ca11_statusline_depois_da_remocao(kind: str) -> None:
+def ca11_statusline_after_removal(kind: str) -> None:
     payload = b'{"session_id": "verificacao", "enchimento": "' + b"x" * 262144 + b'"}\n'
     installed = run(["/bin/sh", "-c", statusline_command()], input=payload)
     got = (installed.returncode, installed.stdout, installed.stderr)
-    if kind == "com-anterior":
+    if kind == "with-previous":
         alone = run(["/bin/sh", "-c", PREVIOUS], input=payload)
         expected = (alone.returncode, alone.stdout, alone.stderr)
         check(alone.stdout == payload, "o comando anterior sozinho não devolveu a entrada")
@@ -195,16 +195,16 @@ def ca11_statusline_depois_da_remocao(kind: str) -> None:
 STEPS = {
     function.__name__: function
     for function in (
-        ca5_comando_e_versao,
-        ca6_consultas_sem_rede_e_sem_estado,
-        ca7_tui_num_pseudo_terminal,
-        ca8_indicador_sem_gi,
-        ca8_python_do_indicador,
-        ca9_instalacao_da_captura,
+        ca5_command_and_version,
+        ca6_queries_without_network_or_state,
+        ca7_tui_in_pseudo_terminal,
+        ca8_indicator_without_gi,
+        ca8_indicator_python,
+        ca9_capture_install,
         seed,
         fingerprint,
-        ca10_versao_instalada,
-        ca11_statusline_depois_da_remocao,
+        ca10_installed_version,
+        ca11_statusline_after_removal,
     )
 }
 
