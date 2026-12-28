@@ -34,3 +34,24 @@ jobs:
 
       - name: Executar testes
         run: make test
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A verificação usa o commit anterior como a versão antiga do pacote.
+          fetch-depth: 2
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          python-version-file: .python-version
+
+      - name: Instalar Python
+        run: uv python install
+
+      - name: Gerar e verificar o pacote .deb
+        run: make verify-deb
