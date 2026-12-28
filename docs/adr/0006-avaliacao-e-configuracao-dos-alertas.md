@@ -12,7 +12,7 @@ As coletas (`codex`, `antigravity`, `opencode-go` e `health`) avaliam os alertas
 
 Uma falha da avaliação avisa no stderr e não muda o código de saída da coleta.
 
-O limiar é gravado pelo comando `metreo alerts pace` em `alerts/settings.json`, no diretório de estado, com escrita atômica e trava própria. Ausente significa desligado.
+O limiar é gravado em `alerts/settings.json`, no diretório de estado, com escrita atômica e trava própria, por dois caminhos: o comando `metreo alerts pace`, que avalia os alertas em seguida, e a tela de configurações da TUI (#69), que só grava, e o valor vale na próxima coleta. Ausente significa desligado.
 
 As interfaces não chamam `dedup.claim`: a reivindicação é de quem notifica.
 

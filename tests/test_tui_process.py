@@ -21,6 +21,7 @@ from metreo.core.snapshot import Harness
 from metreo.interfaces.tui.collection import SHUTDOWN_SECONDS, Collections
 from metreo.storage import files
 from metreo.storage.snapshots import save_snapshot
+from opencode_fakes import SENTINEL, SecretTool, process_gone
 from test_status_cli import ACCOUNT, metric, snapshot
 
 KEY = "sk-sintetica-9Q7xTOKEN"
@@ -72,7 +73,7 @@ class Environment:
 
 
 class Terminal:
-    def __init__(self, env: dict, argv: tuple[str, ...] = ("tui",)) -> None:
+    def __init__(self, env: dict, argv: tuple[str, ...] = ("tui",), cwd=None) -> None:
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 120, 0, 0))
         self.before = termios.tcgetattr(self.slave)
@@ -80,6 +81,7 @@ class Terminal:
         self.process = subprocess.Popen(
             [sys.executable, "-I", "-m", "metreo", *argv],
             env=env,
+            cwd=cwd,
             stdin=self.slave,
             stdout=self.slave,
             stderr=self.slave,
@@ -302,3 +304,220 @@ def test_other_commands_do_not_import_textual(tmp_path, argv) -> None:
         [sys.executable, "-I", "-c", code], env=env, capture_output=True, timeout=30
     )
     assert result.returncode == 0, result.stderr
+
+
+# --- tela de configurações (issue #69) ---------------------------------------------------
+
+DOWN = "\x1b[B"
+VAULT_STATUS = "chave no cofre de segredos"
+
+
+class Settings:
+    """A TUI num pty, com um `secret-tool` falso só para a chave do OpenCode Go."""
+
+    def __init__(self, environment, *, slow=("store", "clear"), extra=None) -> None:
+        self.environment = environment
+        root = environment.root
+        self.work = root / "work"
+        self.work.mkdir()
+        fakes = {}
+        for name, sleep in (("fast", 0.0), ("slow", 30.0)):
+            directory = root / name
+            directory.mkdir()
+            fakes[name] = SecretTool(directory)
+            fakes[name].log = root / "secret-tool.log"
+            fakes[name].setup(stdout=b"sk-guardada\n", sleep=sleep)
+        self.tool = fakes["fast"]
+        dispatcher = root / "bin" / "secret-tool"
+        dispatcher.write_text(
+            f"#!{sys.executable} -I\n"
+            "import os, sys\n"
+            "if 'opencode-go' not in sys.argv:\n"
+            "    sys.exit('cofre falso')\n"
+            f"tool = {str(fakes['slow'].path)!r} if sys.argv[1] in {slow!r} "
+            f"else {str(fakes['fast'].path)!r}\n"
+            "os.execv(tool, [tool, *sys.argv[1:]])\n"
+        )
+        dispatcher.chmod(0o755)
+        env = {k: v for k, v in environment.env.items() if k != ENV_VAR} | (extra or {})
+        self.terminal = Terminal(env, cwd=self.work)
+
+    def open(self) -> None:
+        self.terminal.wait_until(lambda: "c configurar" in self.terminal.text())
+        self.terminal.press("c")
+        self.terminal.wait_until(lambda: "Alterar o limiar" in self.terminal.text())
+
+    def see(self, piece: str, start: int = 0) -> None:
+        self.terminal.wait_until(lambda: piece in self.terminal.text(start))
+
+    def send(self, *keys: str) -> None:
+        for key in keys:
+            self.terminal.press(key)
+            # Um `Esc` colado à tecla seguinte seria lido como uma sequência só.
+            self.wait(0.3)
+
+    def wait(self, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.terminal.pump()
+
+    def call(self, action: str) -> dict:
+        def found():
+            return [c for c in self.tool.calls() if c["argv"][0] == action]
+
+        self.terminal.wait_until(found)
+        return found()[0]
+
+    def finish(self, action) -> tuple[int, float]:
+        started = time.monotonic()
+        if action in ("q", "\x03"):
+            self.terminal.press(action)
+        else:
+            self.terminal.process.send_signal(action)
+        return self.terminal.exit_code(), time.monotonic() - started
+
+
+@pytest.fixture
+def settings(environment):
+    opened = []
+
+    def build(**kwargs) -> Settings:
+        opened.append(Settings(environment, **kwargs))
+        return opened[-1]
+
+    yield build
+    for each in opened:
+        each.terminal.close()
+        for call in each.tool.calls():
+            if alive(call["pid"]):
+                os.kill(call["pid"], signal.SIGKILL)
+    if environment.pid_file.exists():
+        for pid in map(int, environment.pid_file.read_text().split()):
+            if alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+
+def parent(pid: int) -> int:
+    with open(f"/proc/{pid}/stat") as handle:
+        return int(handle.read().rsplit(")", 1)[1].split()[1])
+
+
+def settings_file(environment):
+    directory = environment.state / "alerts"
+    files.ensure_private_dir(environment.state)
+    files.ensure_private_dir(directory)
+    return directory / "settings.json"
+
+
+ENDINGS = [("q", 0), ("\x03", 0), (signal.SIGTERM, 143), (signal.SIGHUP, 129)]
+
+
+@pytest.mark.parametrize(("action", "expected"), ENDINGS)
+@pytest.mark.parametrize("operation", ["lookup", "store", "clear"])
+def test_leaving_with_a_slow_secret_tool_leaves_nothing_alive(
+    settings, action, expected, operation
+) -> None:
+    """Issue #69, CA17."""
+    tui = settings(slow=(operation,))
+    tui.open()
+    if operation == "store":
+        tui.send(DOWN, DOWN, "\r", "sk-nova", "\r")
+    elif operation == "clear":
+        tui.send(DOWN, DOWN, DOWN, "\r", "s")
+    call = tui.call(operation)
+    command = parent(call["pid"])
+
+    code, seconds = tui.finish(action)
+
+    assert code == expected and seconds < 6.5
+    assert process_gone(call["pid"]) and process_gone(command)
+    assert b"\x1b[?1049l" in tui.terminal.output
+    assert termios.tcgetattr(tui.terminal.slave) == tui.terminal.before
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_the_typed_key_stays_out_of_screen_processes_and_files(environment, settings, debug):
+    """Issue #69, CA18."""
+    log = environment.root / "textual.log"
+    extra = {
+        "TEXTUAL": "debug,devtools",
+        "TEXTUAL_DEBUG": "1",
+        "TEXTUAL_LOG": str(log),
+    }
+    tui = settings(slow=(), extra=extra if debug else None)
+    tui.open()
+    paste = f"\x1b[200~{SENTINEL}\x1b[201~"
+    tui.send(DOWN, DOWN, "\r", SENTINEL, "\x1b")  # digitada e cancelada
+    tui.see("nada foi alterado")
+    tui.send("\r", paste, "\r")  # colada e gravada
+    tui.see("chave gravada no cofre de segredos")
+    tui.send("\r", paste)  # colada e abandonada ao sair
+
+    code, _ = tui.finish(signal.SIGTERM)
+
+    assert code == 143
+    secret = SENTINEL.encode()
+    assert SENTINEL not in tui.terminal.text()
+    assert secret not in tui.terminal.output
+    assert b"\x1b]52;" not in tui.terminal.output
+    for call in tui.tool.calls():
+        assert SENTINEL not in " ".join(call["argv"])
+        assert SENTINEL not in " ".join(call["env"].values())
+    assert not log.exists() and not list(environment.root.rglob("keys.log"))
+    for path in environment.root.rglob("*"):
+        if path.is_file() and path != tui.tool.log:
+            assert secret not in path.read_bytes(), path
+    assert SENTINEL in tui.tool.entries("stdin")
+
+
+def test_the_key_process_has_no_key_in_its_arguments_or_environment(settings) -> None:
+    """Issue #69, CA18."""
+    tui = settings(slow=("store",))
+    tui.open()
+    tui.send(DOWN, DOWN, "\r", SENTINEL, "\r")
+    command = parent(tui.call("store")["pid"])
+    for pid in (command, tui.terminal.process.pid):
+        for name in ("cmdline", "environ"):
+            with open(f"/proc/{pid}/{name}", "rb") as handle:
+                assert SENTINEL.encode() not in handle.read()
+
+    assert tui.finish("q")[0] == 0
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_saving_the_threshold_waits_for_the_lock(environment, settings, released) -> None:
+    """Issue #69, CA10: trava de outro processo, liberada antes ou depois de 5 s."""
+    path = settings_file(environment)
+    before = b'{"schema_version": 1, "entries": [{"deficit_threshold": 10}]}\n'
+    path.write_bytes(before)
+    tui = settings()
+    tui.open()
+    with files.locked(path.parent / "settings.lock", time.monotonic()):
+        tui.send("\r", "7", "\r")
+        tui.see("gravando o limiar")
+        if not released:
+            tui.see("estado ocupado por outro processo")
+            assert path.read_bytes() == before
+    if released:
+        tui.see("vale na próxima coleta")
+        assert b'"deficit_threshold": 7.0' in path.read_bytes()
+
+    assert tui.finish("q")[0] == 0
+
+
+@pytest.mark.parametrize(("action", "expected"), ENDINGS)
+def test_leaving_while_saving_the_threshold(environment, settings, action, expected) -> None:
+    """Issue #69, CA10."""
+    path = settings_file(environment)
+    before = b'{"schema_version": 1, "entries": [{"deficit_threshold": 10}]}\n'
+    path.write_bytes(before)
+    tui = settings()
+    tui.open()
+    with files.locked(path.parent / "settings.lock", time.monotonic()):
+        tui.send("\r", "7", "\r")
+        tui.see("gravando o limiar")
+
+        code, seconds = tui.finish(action)
+
+    assert code == expected and seconds < 6.5
+    assert path.read_bytes() == before

@@ -1,14 +1,17 @@
-"""Coletas da TUI, cada uma num subprocesso `metreo <harness> collect` ou `metreo health collect`.
+"""Subprocessos da TUI: as coletas e a chave do OpenCode Go (`metreo opencode-go key`).
 
-O subprocesso reaproveita a trava, o intervalo mínimo, os sinais e a limpeza dos comandos da
-CLI, e a chave do OpenCode Go não passa pela TUI. A saída dele é descartada.
+Os subprocessos reaproveitam a trava, o intervalo mínimo, os sinais e a limpeza dos comandos
+da CLI. A saída das coletas é descartada. A chave guardada não entra na memória da TUI; a
+digitada na tela de configurações só passa por ela até o stdin do `key set`.
 """
 
 import os
+import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 from metreo.collectors.opencode_go import ENV_VAR
 from metreo.core.snapshot import Harness
@@ -20,6 +23,26 @@ COMMANDS = {
     Harness.OPENCODE_GO: "opencode-go",
 }
 SHUTDOWN_SECONDS = 6.0
+
+
+@dataclass(frozen=True)
+class KeyResult:
+    """Um `metreo opencode-go key <action>` que terminou."""
+
+    action: str
+    code: int
+    stdout: str
+    stderr: str
+    cancelled: bool
+
+
+def _output(stream) -> str:
+    """O que o processo terminado deixou no pipe, sem esperar por quem ainda o tenha aberto."""
+    if stream is None:
+        return ""
+    with stream:
+        os.set_blocking(stream.fileno(), False)
+        return (stream.read() or b"").decode(errors="replace")
 
 
 class Collections:
@@ -37,6 +60,78 @@ class Collections:
         self._running: dict[Harness, subprocess.Popen] = {}
         self._health: subprocess.Popen | None = None
         self._deadline: float | None = None
+        self._key: tuple[str, subprocess.Popen] | None = None
+        self._key_cancelled = False
+        # Consultas da chave canceladas que ainda não terminaram.
+        self._retired: list[subprocess.Popen] = []
+
+    @property
+    def variable_defined(self) -> bool:
+        """A variável da chave está definida e não vazia, e prevalece sobre o cofre."""
+        return bool(self._environ.get(ENV_VAR))
+
+    @property
+    def key_action(self) -> str | None:
+        """`status`, `set` ou `clear` em andamento ou ainda não recolhido."""
+        return None if self._key is None else self._key[0]
+
+    def start_key(self, action: str, key: str | None = None) -> bool:
+        """Inicia `key <action>`; a chave vai só pelo stdin, fechado logo depois.
+
+        No máximo um por vez: uma consulta em andamento é cancelada, mas uma gravação ou
+        remoção recusa o pedido.
+        """
+        if self._deadline is not None:
+            return False
+        if self._key is not None:
+            if self._key[0] != "status":
+                return False
+            self.cancel_key()
+            self._retired.append(self._key[1])
+            self._key = None
+        try:
+            child = self._spawn(
+                [sys.executable, "-I", "-m", "metreo", "opencode-go", "key", action],
+                env=dict(self._environ),
+                stdin=subprocess.DEVNULL if key is None else subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError:
+            return False
+        self._key = (action, child)
+        self._key_cancelled = False
+        if key is not None:
+            try:
+                with child.stdin as stdin:
+                    stdin.write(key.encode())
+            except OSError:
+                pass  # o processo já saiu: o código dele diz o resultado
+        return True
+
+    def cancel_key(self) -> None:
+        """Um único `SIGINT`: o cofre mata o `secret-tool`. `SIGTERM` o deixaria órfão."""
+        if self._key is None or self._key_cancelled:
+            return
+        self._key_cancelled = True
+        self._key[1].send_signal(signal.SIGINT)
+
+    def reap_key(self) -> KeyResult | None:
+        """Retira e devolve o processo de chave terminado, se há um."""
+        for child in [child for child in self._retired if child.poll() is not None]:
+            self._retired.remove(child)
+            _output(child.stdout)
+            _output(child.stderr)
+        if self._key is None:
+            return None
+        action, child = self._key
+        code = child.poll()
+        if code is None:
+            return None
+        self._key = None
+        stdout, stderr = _output(child.stdout), _output(child.stderr)
+        return KeyResult(action, code, stdout, stderr, self._key_cancelled)
 
     @property
     def running(self) -> frozenset[Harness]:
@@ -96,6 +191,7 @@ class Collections:
             child.terminate()
         if self._health is not None:
             self._health.terminate()
+        self.cancel_key()
 
     @property
     def expired(self) -> bool:
@@ -107,7 +203,9 @@ class Collections:
         """Depois de `terminate`: não há mais o que esperar."""
         self.reap()
         self.reap_health()
-        return (not self._running and self._health is None) or self.expired
+        self.reap_key()
+        idle = not (self._running or self._retired) and self._health is None and self._key is None
+        return idle or self.expired
 
     def wait(self) -> None:
         """Encerra e espera, no total, até o prazo de `terminate`."""

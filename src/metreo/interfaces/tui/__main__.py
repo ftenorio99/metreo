@@ -5,6 +5,8 @@ import sys
 
 _NO_TERMINAL = "metreo: a TUI precisa de um terminal interativo"
 _INTERNAL_ERROR = "metreo: erro interno do METREO"
+# Com elas, o Textual grava toda tecla em arquivo, inclusive a chave digitada.
+_DEBUG_VARIABLES = ("TEXTUAL", "TEXTUAL_DEBUG", "TEXTUAL_LOG")
 
 
 def main() -> int:
@@ -12,6 +14,9 @@ def main() -> int:
     if not all(stream is not None and stream.isatty() for stream in streams):
         print(_NO_TERMINAL, file=sys.stderr)
         return 1
+    # Antes de importar o app: o Textual lê as variáveis ao ser importado.
+    for name in _DEBUG_VARIABLES:
+        os.environ.pop(name, None)
     collections = None
     try:
         from .app import MetreoApp

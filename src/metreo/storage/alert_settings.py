@@ -21,6 +21,15 @@ def valid(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and 1 < value <= 100
 
 
+def parse(text: str) -> float | None:
+    """O limiar escrito em `text`, com ponto decimal, ou `None` se ele não vale."""
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if valid(value) else None
+
+
 @records.sanitize_io
 def load() -> float | None:
     entries = records.read_entries(_path())

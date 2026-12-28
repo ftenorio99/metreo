@@ -217,7 +217,9 @@ def test_number_keys_focus_and_scroll_to_cards() -> None:
     async def steps(pilot) -> None:
         app = world.app
         scroll = app.query_one("#scroll", VerticalScroll)
-        assert footer(app).strip() == "r atualizar · 1-4 focar · a alertas · ? ajuda · q sair"
+        assert " ".join(footer(app).split()) == (
+            "r atualizar · 1-4 focar · a alertas · c configurar · ? ajuda · q sair"
+        )
         for number, harness in enumerate(Harness, start=1):
             await pilot.press(str(number))
             await pilot.pause()

@@ -27,6 +27,7 @@ from metreo.storage.snapshots import SnapshotRead, read_all
 from .alerts import AlertReader, Reading, block_content, block_title, load, screen_content
 from .cards import card_text, format_when
 from .collection import COMMANDS, Collections
+from .settings import PaceSaver, SettingsScreen
 
 CYCLE_SECONDS = 60.0
 READ_SECONDS = 15.0
@@ -44,7 +45,7 @@ LONG_BAR_FROM = 64
 # Maior recuo das linhas de um cartão: a coluna da janela.
 _MAX_INDENT = 12
 
-KEYS_HINT = "r atualizar · 1-4 focar · a alertas · ? ajuda · q sair"
+KEYS_HINT = "r atualizar · 1-4 focar · a alertas · c configurar · ? ajuda · q sair"
 HELP_HINT = "? ou Esc voltar · q sair"
 ALERTS_HINT = "a ou Esc voltar · q sair"
 CLOSING = "encerrando coletas…"
@@ -66,11 +67,22 @@ Teclas
   r              coleta agora, sem forçar
   1 a 4          foca o cartão e rola até ele
   a              abre e fecha os alertas
+  c              abre e fecha as configurações
   setas          rolam o conteúdo
   PgUp, PgDn     rolam uma página
   ?              abre e fecha esta ajuda
   Esc            fecha esta ajuda
   q ou Ctrl+C    sai
+
+Configurações (tecla c)
+  Setas escolhem a ação e Enter a executa; c ou Esc volta.
+  Ações: Alterar o limiar, Desligar o alerta de ritmo, Gravar a chave
+  do OpenCode Go e Remover a chave do OpenCode Go.
+  O limiar vale na próxima coleta, que o painel inicia a cada {CYCLE_SECONDS:.0f} s.
+  A variável METREO_OPENCODE_GO_API_KEY, se definida, prevalece sobre o
+  cofre: gravar ou remover não muda a chave em uso.
+  Depois de uma coleta que falhou, a chave nova pode levar até 120 s
+  para ser testada.
 
 Leitura e limites de coleta
 
@@ -205,6 +217,7 @@ class MetreoApp(App[None]):
         Binding("r", "refresh_now"),
         Binding("question_mark", "help"),
         Binding("a", "alerts"),
+        Binding("c", "settings"),
         *(Binding(str(number), f"focus_card({number - 1})") for number in range(1, 5)),
         Binding("q", "quit"),
         Binding("ctrl+c", "quit", priority=True),
@@ -220,6 +233,7 @@ class MetreoApp(App[None]):
     ) -> None:
         super().__init__(ansi_color=True)
         self.collections = collections
+        self.saver = PaceSaver()
         self.failed = False
         self._clock = clock
         self._monotonic = monotonic
@@ -279,6 +293,7 @@ class MetreoApp(App[None]):
             if self._settled():
                 self.exit(return_code=self._exit_code)
             return
+        self._reap_settings()
         done = self.collections.reap()
         health_done = self.collections.reap_health()
         now = self._monotonic()
@@ -320,6 +335,20 @@ class MetreoApp(App[None]):
         if self._exit_code is None and self.screen is self._panel:
             self.push_screen(AlertsScreen(screen_content(self._alerts)))
 
+    def action_settings(self) -> None:
+        if self._exit_code is None and self.screen is self._panel:
+            self.push_screen(SettingsScreen())
+
+    def _reap_settings(self) -> None:
+        """Entrega à tela de configurações a gravação e o processo de chave que terminaram."""
+        saved = self.saver.reap()
+        key = self.collections.reap_key()
+        if isinstance(self.screen, SettingsScreen):
+            if saved is not None:
+                self.screen.pace_saved(saved)
+            if key is not None:
+                self.screen.key_finished(key)
+
     def _draw_alerts(self) -> None:
         block = self._panel.query_one("#alerts", Static)
         block.border_title = block_title(self._alerts)
@@ -328,8 +357,9 @@ class MetreoApp(App[None]):
             self.screen.show(screen_content(self._alerts))
 
     def _settled(self) -> bool:
-        """As coletas e a leitura dos alertas terminaram, ou o prazo delas acabou."""
-        return self.collections.settled and (not self._reader.busy or self.collections.expired)
+        """Coletas, chave, leitura dos alertas e gravação terminaram, ou o prazo acabou."""
+        threads = self._reader.busy or self.saver.busy
+        return self.collections.settled and (not threads or self.collections.expired)
 
     def action_focus_card(self, index: int) -> None:
         if self.screen is not self._panel:
@@ -349,6 +379,8 @@ class MetreoApp(App[None]):
         self._exit_code = code
         self._reader.stop()
         self.collections.terminate()
+        if isinstance(self.screen, SettingsScreen):
+            self.screen.wipe()
         if self._settled():
             self.exit(return_code=code)
         else:

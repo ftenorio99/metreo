@@ -271,7 +271,7 @@ uv run metreo alerts notify --off        # desliga (--on liga)
 
 Uma falha da avaliação não muda o código de saída da coleta: cada domínio com erro gera uma linha no stderr, `alertas: <domínio> não avaliados (<código>)`. Sem cofre de segredos (SSH, cron), cada coleta com franquias imprime esse aviso, o que no cron pode gerar e-mails. A primeira avaliação com franquias cria no cofre a chave do histórico, se ainda não existir; uma coleta pode demorar até 5 s a mais por espera de trava ou consulta ao cofre, e até 30 s na gravação da chave.
 
-**Ritmo:** desligado por padrão. O limiar é o déficit do ICS em pontos percentuais, maior que 1 e no máximo 100, com ponto decimal na linha de comando. Ele é gravado em `alerts/settings.json` e vale para as coletas seguintes; `--deficit` e `--off` já avaliam os alertas. Uma avaliação que já tinha lido o limiar antigo pode terminar logo depois; a coleta seguinte corrige.
+**Ritmo:** desligado por padrão. O limiar é o déficit do ICS em pontos percentuais, maior que 1 e no máximo 100, com ponto decimal na linha de comando; a [TUI](#configurações-na-tui) também aceita vírgula. Ele é gravado em `alerts/settings.json`, pelo `alerts pace` ou pela TUI, e vale para as coletas seguintes; `--deficit` e `--off` já avaliam os alertas. Uma avaliação que já tinha lido o limiar antigo pode terminar logo depois; a coleta seguinte corrige.
 
 ### Notificações do desktop
 
@@ -360,8 +360,26 @@ uv run metreo tui
 | `1` a `4` | foca o cartão e rola até ele |
 | setas, `PgUp`, `PgDn` | rolam o conteúdo |
 | `a` | abre os alertas ativos e os eventos das últimas 24 h; `a` ou `Esc` volta |
+| `c` | abre as [configurações](#configurações-na-tui); `c` ou `Esc` volta |
 | `?` | abre a ajuda, com os atalhos e os limites de coleta; `?` ou `Esc` volta |
 | `q` ou `Ctrl+C` | sai |
+
+### Configurações na TUI
+
+A tecla `c` mostra a situação do [alerta de ritmo](#alertas) e a da [chave do OpenCode Go](#coleta-do-opencode-go), com quatro ações. `↑` e `↓` escolhem, `Enter` executa, e `c` ou `Esc` volta ao painel.
+
+| Ação | O que faz |
+|---|---|
+| Alterar o limiar | abre um campo; `Enter` grava um déficit maior que 1 e no máximo 100 pp, com vírgula ou ponto decimal |
+| Desligar o alerta de ritmo | grava desligado, sem confirmação |
+| Gravar a chave do OpenCode Go | abre um campo mascarado (um `•` por caractere); `Enter` grava no cofre, como o `key set`, e substitui a anterior |
+| Remover a chave do OpenCode Go | pede confirmação: `s` remove; `n` ou `Esc` cancela |
+
+- **Quando o limiar passa a valer:** na próxima coleta, que o painel inicia a cada 60 s. A TUI não avalia alertas, não notifica e não coleta por causa da gravação. A gravação em andamento não é cancelável.
+- **Variável de ambiente:** `METREO_OPENCODE_GO_API_KEY`, quando definida e não vazia, prevalece sobre o cofre; gravar ou remover pela tela não muda a chave em uso.
+- **Chave nova:** depois de uma coleta que falhou, ela pode levar até 120 s para ser testada.
+- **Cancelar:** `Esc` num campo ou na confirmação não grava nada. Durante a gravação ou a remoção da chave, `Esc` cancela a operação; como o cofre pode ter concluído antes, a tela consulta a situação de novo.
+- **A chave não aparece:** ela não é mostrada, copiada nem gravada em arquivos do METREO. Uma colagem com conteúdo inválido (como uma quebra de linha no meio) é recusada inteira. O `metreo tui` ignora as variáveis `TEXTUAL`, `TEXTUAL_DEBUG` e `TEXTUAL_LOG`, que fariam as teclas digitadas irem para arquivo.
 
 **Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. O Claude Code continua passivo: a leitura dele vem da statusline. Ao abrir, a cada 180 s e a cada `r`, o painel roda também `health collect`, sem `--force` (mínimo de 120 s entre consultas a um provedor). A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
 

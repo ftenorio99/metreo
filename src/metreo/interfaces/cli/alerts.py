@@ -16,6 +16,7 @@ from metreo.intelligence.presentation import (
     ALERT_ERROR_TEXTS,
     EVENTS_INCOMPLETE,
     INCIDENTS_UNAVAILABLE,
+    INVALID_DEFICIT,
     NO_ACTIVE_ALERTS,
     NO_EVENTS,
     PACE_UNAVAILABLE,
@@ -23,6 +24,7 @@ from metreo.intelligence.presentation import (
     alert_pieces,
     event_pieces,
     ordered_alerts,
+    pace_status_text,
 )
 from metreo.interfaces.notifications import delivery
 from metreo.storage import alert_settings, alerts, notification_settings
@@ -33,7 +35,6 @@ FORMAT_VERSION = 1
 _SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 _INTERNAL_ERROR = "metreo: erro interno do METREO"
 _RECOVERY = 'veja "Recuperação de estado local" no README'
-_INVALID_DEFICIT = "metreo: o limiar deve ser um número maior que 1 e no máximo 100 (ex.: 1.5)"
 
 
 def _utcnow() -> datetime:
@@ -119,12 +120,9 @@ def _pace(deficit: str | None, off: bool) -> int:
         return 0
     threshold = None
     if not off:
-        try:
-            threshold = float(deficit)
-        except ValueError:
-            pass
-        if threshold is None or not alert_settings.valid(threshold):
-            _say(_INVALID_DEFICIT)
+        threshold = alert_settings.parse(deficit)
+        if threshold is None:
+            _say(f"metreo: {INVALID_DEFICIT}")
             return 2
     try:
         alert_settings.save(threshold)
@@ -141,11 +139,7 @@ def _pace(deficit: str | None, off: bool) -> int:
 
 
 def _print_pace(threshold: float | None) -> None:
-    if threshold is None:
-        print("alerta de ritmo: desligado")
-    else:
-        value = str(threshold).removesuffix(".0").replace(".", ",")
-        print(f"alerta de ritmo: ligado, com déficit a partir de {value} pp")
+    print(pace_status_text(threshold))
 
 
 def _settings_error(error: ReadError) -> str:
