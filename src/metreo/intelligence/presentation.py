@@ -235,3 +235,19 @@ def alert_pieces(alert: ActiveAlert) -> list[str]:
 
 def event_pieces(event: AlertEvent) -> list[str]:
     return [EVENT_TEXTS[event.kind], *_subject_pieces(event), f"em {format_local(event.at)}"]
+
+
+def notification_texts(event: AlertEvent) -> tuple[str, str]:
+    """Título e corpo da notificação (issue #68), só com textos canônicos.
+
+    Ficam de fora a conta, o grupo de limite e o título, o id e o link do incidente.
+    """
+    title = EVENT_TEXTS[event.kind]
+    if event.kind in INCIDENT_KINDS:
+        pieces = [PROVIDER_NAMES[event.provider], SEVERITY_TEXTS[event.severity]]
+    else:
+        pieces = [HARNESS_NAMES[event.harness]]
+        if event.window is not None:
+            pieces.append(f"janela {event.window}")
+    pieces.append(f"em {format_local(event.at)}")
+    return title[:1].upper() + title[1:], " · ".join(pieces)
