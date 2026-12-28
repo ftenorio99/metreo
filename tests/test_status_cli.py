@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from metreo.collectors import opencode_go, provider_status
 from metreo.core.provider_health import (
     HealthState,
     Provider,
@@ -39,7 +40,7 @@ from metreo.core.snapshot import (
 from metreo.core.staleness import DEFAULT_POLICIES
 from metreo.interfaces.cli import status
 from metreo.interfaces.cli.main import main
-from metreo.storage import files, provider_health
+from metreo.storage import cooldown, files, provider_health
 from metreo.storage.provider_health import HealthRead
 from metreo.storage.snapshots import ReadError, SnapshotRead, save_snapshot
 
@@ -467,7 +468,7 @@ def test_json_envelope(sandbox) -> None:
     assert list(document) == ["format_version", "generated_at", "harnesses", "providers"]
     assert document["format_version"] == 1
     items = document["harnesses"]
-    keys = ["harness", "error", "snapshot", "sustainable_index", "coincidences"]
+    keys = ["harness", "error", "snapshot", "sustainable_index", "coincidences", "cooldown"]
     assert all(list(item) == keys for item in items)
     assert [item["error"] for item in items] == [None, None, "corrupt_state", None]
     assert [item["snapshot"] is None for item in items] == [False, False, True, True]
@@ -661,6 +662,7 @@ def test_json_carries_index_coincidences_and_providers() -> None:
         "error": None,
         "current_state": "degraded",
         "health": to_dict(record),
+        "cooldown": None,
     }
     assert providers["anthropic"]["error"] == "corrupt_state"
     for name in ("anthropic", "opencode", "google"):
@@ -747,3 +749,70 @@ def test_missing_old_or_failed_health_is_not_a_read_error(sandbox, record) -> No
     for options in ([], ["--json"]):
         code, _, errors = run(sandbox.capsys, *options)
         assert (code, errors) == (0, "")
+
+
+# Issue #70, CA17 -------------------------------------------------------------------------
+
+
+def cooldowns_of(sandbox) -> tuple[dict, dict, str]:
+    code, output, errors = run(sandbox.capsys, "--json")
+    assert (code, errors) == (0, "")
+    document = json.loads(output)
+    assert document["format_version"] == 1
+    assert all(list(item)[-1] == "cooldown" for item in document["harnesses"])
+    assert all(list(item)[-1] == "cooldown" for item in document["providers"])
+    return (
+        {item["harness"]: item["cooldown"] for item in document["harnesses"]},
+        {item["provider"]: item["cooldown"] for item in document["providers"]},
+        document["generated_at"],
+    )
+
+
+def cooldown_targets(state: Path) -> dict[str, tuple[Path, tuple[str, ...]]]:
+    targets = {"opencode_go": (state / "opencode_go", (opencode_go.ROUTES[0].url,))}
+    for provider, source in provider_status.SOURCES.items():
+        targets[provider.value] = (provider_health.directory(state, provider), source.urls)
+    return targets
+
+
+def test_json_shows_the_cooldown_of_each_target(sandbox) -> None:
+    started = datetime.now(UTC)
+    for directory, urls in cooldown_targets(sandbox.state).values():
+        files.ensure_private_dir(directory)
+        cooldown.start(directory, urls, started)
+    harnesses, providers, _ = cooldowns_of(sandbox)
+    until = (started + timedelta(seconds=300)).replace(tzinfo=None)
+    expected = {"reason": "http_429", "until": until.isoformat(timespec="microseconds") + "Z"}
+    assert harnesses == {
+        "claude_code": None,
+        "codex_cli": None,
+        "antigravity": None,
+        "opencode_go": expected,
+    }
+    assert providers == {
+        "anthropic": expected,
+        "openai": expected,
+        "opencode": expected,
+        "google": None,
+    }
+    texts = [run(sandbox.capsys, *options) for options in ([], ["--statusline"], ["--tmux"])]
+    for directory, _ in cooldown_targets(sandbox.state).values():
+        (directory / "cooldown.json").unlink()
+    assert [run(sandbox.capsys, *o) for o in ([], ["--statusline"], ["--tmux"])] == texts
+
+
+@pytest.mark.parametrize("how", ["ausente", "vencido", "corrompido", "ilegivel", "outro"])
+def test_json_cooldown_is_null_without_changing_the_exit_code(sandbox, how) -> None:
+    for directory, urls in cooldown_targets(sandbox.state).values():
+        files.ensure_private_dir(directory)
+        path = directory / "cooldown.json"
+        if how == "vencido":
+            cooldown.start(directory, urls, datetime.now(UTC) - timedelta(seconds=301))
+        elif how == "corrompido":
+            path.write_text("{")
+        elif how == "ilegivel":
+            path.mkdir()
+        elif how == "outro":
+            cooldown.start(directory, ("https://outro.invalid/",), datetime.now(UTC))
+    harnesses, providers, _ = cooldowns_of(sandbox)
+    assert set(harnesses.values()) | set(providers.values()) == {None}
