@@ -1,9 +1,12 @@
 """Verificador estático de fronteiras arquiteturais via AST (CA2)."""
 
 import ast
+import os
 from pathlib import Path
 
 import pytest
+
+from metreo.interfaces.notifications import delivery
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_METREO_DIR = REPO_ROOT / "src" / "metreo"
@@ -11,7 +14,7 @@ SRC_METREO_DIR = REPO_ROOT / "src" / "metreo"
 KNOWN_TOP_SUBLAYERS = frozenset(
     {"__main__", "core", "collectors", "storage", "intelligence", "interfaces"}
 )
-KNOWN_INTERFACE_SURFACES = frozenset({"cli", "tui", "gnome"})
+KNOWN_INTERFACE_SURFACES = frozenset({"cli", "tui", "gnome", "notifications"})
 
 # Matriz de dependências permitidas dentro do pacote `metreo` (SPEC-3 / ADR 0001).
 ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
@@ -30,6 +33,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
             "metreo.storage",
             "metreo.intelligence",
             "metreo.interfaces.cli",
+            "metreo.interfaces.notifications",
         }
     ),
     "metreo.interfaces.tui": frozenset(
@@ -50,6 +54,15 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
             "metreo.storage",
             "metreo.intelligence",
             "metreo.interfaces.gnome",
+        }
+    ),
+    "metreo.interfaces.notifications": frozenset(
+        {
+            "metreo",
+            "metreo.core",
+            "metreo.storage",
+            "metreo.intelligence",
+            "metreo.interfaces.notifications",
         }
     ),
 }
@@ -191,14 +204,21 @@ def _imports_gi(source: str) -> bool:
     return False
 
 
-def test_only_the_gnome_backend_imports_gi() -> None:
-    """Issue #67, CA20."""
+def test_only_the_backends_import_gi() -> None:
+    """Issue #67, CA20; issue #68, CA17."""
     found = [
         path.relative_to(SRC_METREO_DIR).as_posix()
         for path in sorted(SRC_METREO_DIR.rglob("*.py"))
         if _imports_gi(path.read_text(encoding="utf-8"))
     ]
-    assert found == ["interfaces/gnome/backend.py"]
+    assert found == ["interfaces/gnome/backend.py", "interfaces/notifications/backend.py"]
+
+
+def test_tests_never_reach_the_real_session_bus(fake_vault) -> None:
+    """Issue #68, CA17: o auxiliar fica com um D-Bus que não existe e com um backend falso."""
+    assert os.environ["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={fake_vault}/no-bus"
+    assert "XDG_RUNTIME_DIR" not in os.environ
+    assert delivery.run_backend.__module__ == "conftest"
 
 
 @pytest.mark.parametrize(
@@ -240,6 +260,25 @@ def test_only_the_gnome_backend_imports_gi() -> None:
             False,
             "import metreo.interfaces.gnome\n",
             "metreo.interfaces.gnome",
+        ),
+        # A entrega é só da CLI, e não importa outra superfície (issue #68, CA17).
+        (
+            "metreo.interfaces.tui.app",
+            False,
+            "from metreo.interfaces.notifications import delivery\n",
+            "metreo.interfaces.notifications",
+        ),
+        (
+            "metreo.interfaces.gnome.state",
+            False,
+            "from ..notifications import delivery\n",
+            "metreo.interfaces.notifications",
+        ),
+        (
+            "metreo.interfaces.notifications.delivery",
+            False,
+            "from metreo.interfaces import cli\n",
+            "metreo.interfaces.cli",
         ),
         # Imports relativos proibidos em módulos comuns (is_package=False)
         (
@@ -296,6 +335,11 @@ def test_find_boundary_violations_rejects_forbidden_imports(
         ("metreo.collectors", True, "from ..core import contracts\n"),
         ("metreo.interfaces.cli.main", False, "from metreo.storage import repo\n"),
         ("metreo.__main__", False, "from metreo.interfaces.cli.main import main\n"),
+        (
+            "metreo.interfaces.cli.alerts",
+            False,
+            "from metreo.interfaces.notifications import delivery\n",
+        ),
     ],
 )
 def test_find_boundary_violations_allows_valid_imports(

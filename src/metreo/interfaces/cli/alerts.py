@@ -1,7 +1,7 @@
 """Comando `metreo alerts` e avaliação dos alertas ao fim das coletas (issue #17, ADR 0006).
 
-As coletas avaliam (`storage.alerts.refresh`); as consultas só leem. Nenhuma mensagem leva
-o texto de uma exceção nem o valor digitado.
+As coletas avaliam (`storage.alerts.refresh`) e entregam as notificações (issue #68, ADR 0008);
+as consultas só leem. Nenhuma mensagem leva o texto de uma exceção nem o valor digitado.
 """
 
 import json
@@ -24,7 +24,8 @@ from metreo.intelligence.presentation import (
     event_pieces,
     ordered_alerts,
 )
-from metreo.storage import alert_settings, alerts
+from metreo.interfaces.notifications import delivery
+from metreo.storage import alert_settings, alerts, notification_settings
 from metreo.storage.records import CorruptState
 from metreo.storage.snapshots import ReadError
 
@@ -91,6 +92,8 @@ def _evaluate() -> None:
     for domain, failure in (("franquias", view.quota_error), ("incidentes", view.incident_error)):
         if failure is not None:
             _say(f"alertas: {domain} não avaliados ({failure.value})")
+    for notice in delivery.deliver(view.events, _utcnow):
+        _say(notice)
 
 
 # --- limiar de ritmo ---------------------------------------------------------------------
@@ -149,6 +152,38 @@ def _settings_error(error: ReadError) -> str:
     return (
         f"metreo: {PACE_UNAVAILABLE}: alerts/settings.json: {ALERT_ERROR_TEXTS[error.value]}; "
         f"{_RECOVERY}"
+    )
+
+
+# --- notificações ------------------------------------------------------------------------
+
+
+def notify(on: bool, off: bool) -> int:
+    """Mostra ou grava a preferência das notificações, sem avaliar nem coletar."""
+    try:
+        if on or off:
+            settings = notification_settings.save(on, _utcnow)
+        else:
+            settings = notification_settings.load()
+    except CorruptState:
+        _say(_notify_error(ReadError.CORRUPT_STATE))
+        return 1
+    except OSError:
+        _say(_notify_error(ReadError.UNREADABLE))
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except Exception:
+        _say(_INTERNAL_ERROR)
+        return 1
+    print(f"notificações: {'ligadas' if settings.enabled else 'desligadas'}")
+    return 0
+
+
+def _notify_error(error: ReadError) -> str:
+    return (
+        "metreo: preferência de notificações indisponível: "
+        f"{ALERT_ERROR_TEXTS[error.value]}; {_RECOVERY}"
     )
 
 

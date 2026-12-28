@@ -408,6 +408,9 @@ def test_ca16_state_directory_unusable(env):
         'veja "Recuperação de estado local" no README\n'
         "alertas: franquias não avaliados (unreadable)\n"
         "alertas: incidentes não avaliados (unreadable)\n"
+        # E a preferência das notificações também não pode ser lida (#68, CA10).
+        "alertas: notificações não enviadas, preferência indisponível (unreadable); "
+        'veja "Recuperação de estado local" no README\n'
     )
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from metreo.interfaces.cli.main import main
+from metreo.interfaces.notifications import delivery
 
 # Chave sintética dos alertas: já presente, para os processos de teste não a criarem.
 FAKE_KEY = "5a" * 32
@@ -41,6 +42,44 @@ def fake_vault(fake_vault_dir, monkeypatch) -> Path:
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={fake_vault_dir}/no-bus")
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     return fake_vault_dir
+
+
+class FakeNotifications:
+    """No lugar do auxiliar: registra as chamadas; `failing` diz quais ações falham."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, bytes, float]] = []
+        self.failing: set[str] = set()
+        self.on_check = None
+
+    def run(self, action: str, payload: bytes, timeout: float) -> bool:
+        self.calls.append((action, payload, timeout))
+        if action == "check" and self.on_check is not None:
+            self.on_check()
+        return action not in self.failing
+
+    @property
+    def actions(self) -> list[str]:
+        return [action for action, _, _ in self.calls]
+
+    @property
+    def sent(self) -> list[dict]:
+        return [m for action, data, _ in self.calls if action == "send" for m in json.loads(data)]
+
+
+@pytest.fixture(autouse=True)
+def notifications(monkeypatch) -> FakeNotifications:
+    """Nenhum teste notifica de verdade (#68, CA17).
+
+    Os processos que os testes abrem rodam o auxiliar real, sem D-Bus para alcançar.
+    """
+    fake = FakeNotifications()
+
+    def run(action, payload, timeout):
+        return fake.run(action, payload, timeout)
+
+    monkeypatch.setattr(delivery, "run_backend", run)
+    return fake
 
 
 class Sandbox:
