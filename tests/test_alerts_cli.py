@@ -521,7 +521,7 @@ def test_accepted_deficits(capsys, value, stored):
     [
         *(
             ["alerts", "pace", "--deficit", value]
-            for value in ("1", "100.1", "0", "-5", "nan", "inf", "abc", "")
+            for value in ("1", "100.1", "0", "-5", "nan", "inf", "abc", "", "1,5")
         ),
         ["alerts", "pace", "--deficit", "10", "--off"],
         ["alerts", "--json", "pace"],
