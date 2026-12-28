@@ -129,6 +129,22 @@ def merge_snapshot(
     )
 
 
+def discard_readings(previous: CollectorSnapshot, at: datetime) -> CollectorSnapshot:
+    """Descarta a leitura de outra identidade (ADR 0009) e avança a `generation`.
+
+    Um snapshot em falha continua em falha, com o mesmo motivo; os demais voltam a aguardar.
+    """
+    failed = previous.status is CollectorStatus.FAILED
+    return CollectorSnapshot(
+        harness=previous.harness,
+        generation=previous.generation + 1,
+        status=previous.status if failed else CollectorStatus.WAITING,
+        status_at=at,
+        last_attempt_at=previous.last_attempt_at,
+        failure_reason=previous.failure_reason,
+    )
+
+
 def _mark_unavailable(metric: QuotaMetric) -> QuotaMetric:
     return replace(metric, availability=Availability.UNAVAILABLE)
 

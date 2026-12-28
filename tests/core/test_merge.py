@@ -15,7 +15,7 @@ from factories import (
 )
 
 from metreo.core.drift import DriftCategory, DriftFinding
-from metreo.core.merge import merge_snapshot
+from metreo.core.merge import discard_readings, merge_snapshot
 from metreo.core.snapshot import (
     Availability,
     Blocking,
@@ -337,3 +337,27 @@ def test_other_collector_source_is_supported() -> None:
     codex = metric(identity=identity(harness=Harness.CODEX_CLI), source=Source.CODEX_APP_SERVER)
     merged = apply(result(harness=Harness.CODEX_CLI, metrics=(codex,)))
     assert merged.harness is Harness.CODEX_CLI
+
+
+@pytest.mark.parametrize(
+    ("last", "status", "reason"),
+    [
+        (two_series(), WAITING, None),
+        (result(WAITING), WAITING, None),
+        (failed(5), FAILED, FailureReason.TIMEOUT),
+    ],
+    ids=["ok", "waiting", "failed"],
+)
+def test_discard_readings(last, status, reason):
+    """Issue #70, CA10."""
+    previous = apply(two_series(), last)
+    discarded = discard_readings(previous, at(60))
+    assert discarded.generation == previous.generation + 1
+    assert (discarded.status, discarded.failure_reason) == (status, reason)
+    assert discarded.last_attempt_at == previous.last_attempt_at
+    assert discarded.status_at == at(60)
+    assert (discarded.metrics, discarded.last_success_at, discarded.drift_findings) == (
+        (),
+        None,
+        (),
+    )
