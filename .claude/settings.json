@@ -4,7 +4,8 @@
     "deny": [
       "Read(.env.*.local)",
       "Read(.env.production)",
-      "Read(//**/.ssh/**)"
+      "Read(//**/.ssh/**)",
+      "Read(~/.config/gh/hosts.yml)"
     ]
   },
   "sandbox": {
