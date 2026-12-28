@@ -20,18 +20,90 @@ Fundação do marco M1 em construção (Python 3.14 + `uv`, fronteira lógica en
   - [ADR 0006 — Avaliação e configuração dos alertas](docs/adr/0006-avaliacao-e-configuracao-dos-alertas.md) (status "proposto")
   - [ADR 0007 — Indicador no painel do GNOME](docs/adr/0007-indicador-gnome.md) (status "proposto")
   - [ADR 0008 — Notificações do desktop](docs/adr/0008-notificacoes-do-desktop.md) (status "proposto")
+  - [ADR 0010 — Distribuição por pacote .deb](docs/adr/0010-empacotamento-deb.md) (status "proposto")
 
-## Como executar os comandos
+## Instalação
 
-Ainda não há um comando `metreo` global: o empacotamento está previsto para o M4. Rode os comandos a partir da raiz do repositório com `uv run metreo`, depois de preparar o ambiente (veja [Desenvolvimento](#desenvolvimento)).
+O METREO é instalado no Ubuntu 26.04 por um pacote `.deb` gerado do repositório ([ADR 0010](docs/adr/0010-empacotamento-deb.md)). O pacote põe o comando `metreo` em `/usr/bin` e leva as próprias dependências em `/usr/lib/metreo`; para usar, não é preciso clone nem `uv`. Não há release publicada nem repositório APT.
+
+### Gerar o pacote
+
+Num clone do repositório, com `git`, `make`, [`uv`](https://docs.astral.sh/uv/), `dpkg-deb`, um Python 3.14 e acesso ao PyPI:
+
+```bash
+make deb                 # a partir do commit atual (HEAD)
+make deb REF=<commit>    # a partir de outro commit
+```
+
+O arquivo sai em `dist/metreo_<versão>_all.deb`, e o comando imprime o caminho. A versão junta a do projeto, a data do commit (UTC) e os 12 primeiros caracteres do sha, como `0.1.0+git20261228.170644.0123456789ab`. Só entra o que está no commit: mudanças não commitadas e arquivos não versionados ficam de fora.
+
+### Instalar
+
+```bash
+sudo apt install ./dist/metreo_<versão>_all.deb
+metreo --version
+```
+
+### Atualizar
+
+Gere o pacote do commit novo e instale por cima. O estado e a captura do Claude Code continuam valendo, porque o caminho `/usr/lib/metreo` não muda. Feche a TUI e o indicador antes e abra-os de novo depois.
+
+```bash
+git pull
+make deb
+sudo apt install ./dist/metreo_<versão>_all.deb
+```
+
+### Reverter
+
+Guarde o `.deb` anterior, ou gere-o de novo com `make deb REF=<commit>`, e permita o downgrade:
+
+```bash
+sudo apt install --allow-downgrades ./dist/metreo_<versão-anterior>_all.deb
+```
+
+### Remover
+
+Antes de remover, quem instalou a captura do Claude Code roda `metreo claude uninstall`, em cada usuário que a instalou. Se quiser apagar também a chave do OpenCode Go do cofre, rode `metreo opencode-go key clear`.
+
+```bash
+metreo claude uninstall
+sudo apt remove metreo    # ou: sudo apt purge metreo
+```
+
+Se a captura ficar no `settings.json`, o seu comando de statusline anterior continua funcionando e só a captura para.
+
+**Apagar o estado:** nem o `remove` nem o `purge` tocam nos arquivos do usuário. Para apagá-los à mão, o que não tem volta:
+
+```bash
+rm -r ~/.local/state/metreo    # ou "$XDG_STATE_HOME/metreo", se a variável estiver definida
+```
+
+### Migrar do checkout
+
+Quem usava o METREO pelo clone troca os caminhos do `.venv` pelos do pacote **antes** de apagar o `.venv`. O estado em disco e a chave no cofre são os mesmos.
+
+1. Instale o pacote e confira, num terminal novo, que `command -v metreo` responde `/usr/bin/metreo`.
+2. **Captura do Claude Code:** rode `metreo claude install`, com o mesmo `CLAUDE_CONFIG_DIR` e `XDG_STATE_HOME` de antes. Ele troca só o caminho do Python e preserva o seu comando anterior, sem `uninstall`. Sem este passo, apagar o `.venv` faz a captura parar sem aviso, embora a statusline continue.
+3. **Statusline:** se o seu comando anterior chama `.venv/bin/metreo status --statusline`, rode `metreo claude uninstall`, troque o caminho por `/usr/bin/metreo` no `settings.json` e rode `metreo claude install`.
+4. **tmux:** no `~/.tmux.conf`, troque o caminho `.venv/bin/metreo` por `/usr/bin/metreo` e rode `tmux source-file ~/.tmux.conf`.
+5. **Autostart:** em `~/.config/autostart/metreo-indicator.desktop`, use `Exec=/usr/bin/metreo indicator`. Saia do indicador antigo antes de abrir o novo, porque só há um por sessão.
+
+### Solução de problemas
+
+- **`metreo` de outro lugar na frente no `PATH`** (um `.venv` ativado, `uv tool`, `pipx`): `type -a metreo` mostra todos. Desative ou remova o outro, ou chame `/usr/bin/metreo`, e rode `hash -r` no shell aberto.
+- **Python fora da faixa 3.14:** o `apt` recusa a instalação por dependência não satisfeita (`python3 (>= 3.14)`, `python3 (<< 3.15)`). O pacote só serve ao Ubuntu com Python 3.14; quando o sistema mudar de versão, será preciso um pacote novo.
+- **Cofre sem `secret-tool`:** se os comandos avisam `cofre de segredos indisponível`, instale-o com `sudo apt install libsecret-tools`.
+- **Indicador sem os pacotes `gi`:** `sudo apt install python3-gi gir1.2-ayatanaappindicator3-0.1`.
+- **Correções de segurança das dependências:** elas vão dentro do pacote e não chegam pelo `apt upgrade`; gere e instale um `.deb` novo.
 
 ## Captura do Claude Code
 
 O METREO lê a franquia de 5 horas e de 7 dias do JSON que o Claude Code entrega à `statusLine`. Funciona sem a Fábrica Next e preserva a statusline que você já tem. Contrato completo na [SPEC-5](specs/SPEC-5.md).
 
 ```bash
-uv run metreo claude install    # passa a entrada da statusLine pelo METREO
-uv run metreo claude uninstall  # devolve a statusLine anterior
+metreo claude install    # passa a entrada da statusLine pelo METREO
+metreo claude uninstall  # devolve a statusLine anterior
 ```
 
 Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, `~/.claude`); configurações de projeto e gerenciadas ficam intocadas. O arquivo é regravado como JSON com 2 espaços. A captura fica em `$XDG_STATE_HOME/metreo/claude_code/` (sem a variável, `~/.local/state/metreo/claude_code/`): cada captura gravada em `capture.json` também atualiza o `snapshot.json` ao lado, que o [`metreo status`](#consulta-do-estado) lê. Uma falha preserva a última leitura válida, marcada como indisponível. Se o snapshot estiver corrompido ou travado, só a captura é gravada.
@@ -55,9 +127,9 @@ Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, 
 O METREO consulta a franquia do Codex pelo próprio `codex app-server --stdio`, sem depender do `fnm` nem de uma versão fixa do Node. Contrato completo na [SPEC-6](specs/SPEC-6.md).
 
 ```bash
-uv run metreo codex collect                                # acha o codex pelo PATH
-uv run metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: fnm, nvm)
-uv run metreo codex collect --force                        # ignora o intervalo mínimo
+metreo codex collect                                # acha o codex pelo PATH
+metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: fnm, nvm)
+metreo codex collect --force                        # ignora o intervalo mínimo
 ```
 
 Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha, ou de o Codex não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de corrigir o `--codex`. Num ambiente sem o `node` do `fnm` ou do `nvm` no `PATH` (cron, serviço), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
@@ -82,9 +154,9 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 O METREO consulta a franquia do Google Antigravity pelo próprio `agy usage --json`, com a autenticação do Antigravity CLI. Requer o `agy` 1.5.22 ou superior; o login por chave de API do Gemini não é suportado. Contrato completo na [SPEC-7](specs/SPEC-7.md).
 
 ```bash
-uv run metreo antigravity collect                            # acha o agy pelo PATH
-uv run metreo antigravity collect --agy "$(command -v agy)"  # caminho explícito do executável
-uv run metreo antigravity collect --force                    # ignora o intervalo mínimo
+metreo antigravity collect                            # acha o agy pelo PATH
+metreo antigravity collect --agy "$(command -v agy)"  # caminho explícito do executável
+metreo antigravity collect --force                    # ignora o intervalo mínimo
 ```
 
 Cada execução faz no máximo uma consulta, com limite de 30 s. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de sucesso não imprime nada e sai com 0. O pulo depois de uma falha, ou de o `agy` não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de fazer o login.
@@ -109,17 +181,17 @@ Cada execução faz no máximo uma consulta, com limite de 30 s. Sem `--force`, 
 O METREO consulta a franquia do OpenCode Go pela API HTTPS de uso, com a sua chave de API como token bearer. Contrato completo na [SPEC-8](specs/SPEC-8.md).
 
 ```bash
-uv run metreo opencode-go key set     # lê a chave sem eco e a grava no cofre de segredos
-uv run metreo opencode-go key status  # diz de onde a chave viria, sem mostrá-la
-uv run metreo opencode-go key clear   # remove a chave do cofre
-uv run metreo opencode-go collect     # consulta a API uma vez e grava o snapshot
-uv run metreo opencode-go collect --force
+metreo opencode-go key set     # lê a chave sem eco e a grava no cofre de segredos
+metreo opencode-go key status  # diz de onde a chave viria, sem mostrá-la
+metreo opencode-go key clear   # remove a chave do cofre
+metreo opencode-go collect     # consulta a API uma vez e grava o snapshot
+metreo opencode-go collect --force
 ```
 
 **Onde fica a chave:** no cofre de segredos do sistema (Secret Service/GNOME Keyring), na entrada `application metreo provider opencode-go`. O `key set` não aceita a chave como argumento: ele a pede sem eco no terminal, ou a lê do stdin. Para copiar a chave que o Resource Monitor já usa, sem que ela apareça na tela:
 
 ```bash
-secret-tool lookup application fabrica-monitor provider opencode-go | uv run metreo opencode-go key set
+secret-tool lookup application fabrica-monitor provider opencode-go | metreo opencode-go key set
 ```
 
 **Sessões headless/SSH:** sem cofre disponível, os comandos avisam `cofre de segredos indisponível` em vez de dizer que não há chave. Nesse caso, defina `METREO_OPENCODE_GO_API_KEY` só na sessão, a partir de uma fonte segura. Quando definida e não vazia, ela prevalece sobre o cofre. Se for inválida, a coleta falha em vez de recorrer ao cofre. Evite gravá-la em arquivos de shell (`.bashrc`), onde ficaria em texto plano. A variável `OPENCODE_API_KEY` não é lida.
@@ -148,9 +220,9 @@ Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 3
 `metreo health collect` consulta as páginas de status oficiais dos provedores, sem API key nem tokens, e grava o resultado no estado local. É a saúde do **provedor**: não se confunde com a falha de um coletor nem com o bloqueio por franquia, e a consulta em si não lê nem altera snapshot de franquia. O [`metreo status`](#consulta-do-estado) exibe o estado gravado sem consultar nada; a [TUI](#painel-no-terminal-tui) roda a consulta sozinha e o exibe.
 
 ```bash
-uv run metreo health collect                       # todos os provedores com fonte, em paralelo
-uv run metreo health collect --provider openai     # anthropic, openai, opencode ou google
-uv run metreo health collect --force               # ignora o intervalo de 120 s
+metreo health collect                       # todos os provedores com fonte, em paralelo
+metreo health collect --provider openai     # anthropic, openai, opencode ou google
+metreo health collect --force               # ignora o intervalo de 120 s
 ```
 
 | Provedor | Harness | Fonte | Componentes considerados |
@@ -184,10 +256,10 @@ O Antigravity fica sem fonte porque não há página oficial de status do produt
 `metreo status` mostra a franquia já gravada dos quatro harnesses (Claude Code, Codex CLI, Antigravity e OpenCode Go, sempre nessa ordem). O resumo e o `--json` trazem também o [ritmo sustentável](#ritmo-sustentável-ics) de cada janela e a [saúde do provedor](#saúde-do-provedor-e-coincidências) de cada harness. Ele só lê: não coleta, não acessa a rede e não grava nada.
 
 ```bash
-uv run metreo status               # resumo legível, com todas as janelas
-uv run metreo status --json        # um documento JSON
-uv run metreo status --statusline  # uma linha, com o tempo até renovar
-uv run metreo status --tmux        # uma linha curta
+metreo status               # resumo legível, com todas as janelas
+metreo status --json        # um documento JSON
+metreo status --statusline  # uma linha, com o tempo até renovar
+metreo status --tmux        # uma linha curta
 ```
 
 As três opções não se combinam. As linhas compactas mostram, por harness, o **percentual restante** da janela mais restritiva (`~` indica valor estimado; `--`, sem valor) e as marcas `bloqueado`, `falha`, `ausente`, `indisponível` e `antigo`. Sem coleta periódica, uma leitura aparece como antiga 180 s depois da última coleta ou captura. O Claude Code só tem dados depois de uma captura gravada com o METREO instalado.
@@ -232,12 +304,12 @@ O ICS não garante consumo futuro nem prevê nada. Uma taxa alta perto da renova
 
 Cada harness mostra o estado do provedor (Anthropic, OpenAI, OpenCode ou Google) pela última [consulta](#saúde-pública-dos-provedores) válida, de até 15 minutos; fora disso, `desconhecido` e a causa. Em manutenção, degradado, interrupção parcial ou interrupção, aparece a página oficial (não em `operacional` nem em `desconhecido`). Com uma leitura de saúde válida, em qualquer estado, o `metreo status` mostra também até 3 incidentes (abertos ou que coincidem com um sinal local), com título, início e link. Na TUI, os incidentes não aparecem no cartão: ficam no bloco `Alertas` e na tela da tecla `a`. **Coincidência temporal** quer dizer só que um incidente estava aberto no horário de uma falha de coleta ou de um bloqueio local: não indica causa.
 
-**tmux** (`~/.tmux.conf`; troque o caminho pelo do seu clone):
+**tmux** (`~/.tmux.conf`):
 
 ```tmux
 set -g status-interval 30
 set -g status-right-length 200
-set -g status-right '#(/caminho/do/metreo/.venv/bin/metreo status --tmux)'
+set -g status-right '#(/usr/bin/metreo status --tmux)'
 ```
 
 **Statusline do Claude Code** (`~/.claude/settings.json`). Configure o comando e depois rode `metreo claude install`, para a captura passar por ele. Se o METREO já estiver instalado, rode `uninstall` antes:
@@ -246,7 +318,7 @@ set -g status-right '#(/caminho/do/metreo/.venv/bin/metreo status --tmux)'
 {
   "statusLine": {
     "type": "command",
-    "command": "/caminho/do/metreo/.venv/bin/metreo status --statusline || :"
+    "command": "/usr/bin/metreo status --statusline || :"
   }
 }
 ```
@@ -258,13 +330,13 @@ O `|| :` é necessário porque o Claude Code apaga a linha quando o comando sai 
 `metreo alerts` mostra os alertas ativos (bloqueio, franquia crítica, incidente de provedor e déficit de ritmo) e os eventos das últimas 24 h, do mais recente ao mais antigo, no horário local. Ele só lê o que a última avaliação deixou: não coleta, não avalia e não grava os arquivos de alerta. Pode consultar o cofre de segredos.
 
 ```bash
-uv run metreo alerts                     # texto
-uv run metreo alerts --json              # um documento JSON
-uv run metreo alerts pace                # situação do alerta de ritmo
-uv run metreo alerts pace --deficit 10   # liga, com déficit do ICS a partir de 10 pp
-uv run metreo alerts pace --off          # desliga
-uv run metreo alerts notify              # situação das notificações
-uv run metreo alerts notify --off        # desliga (--on liga)
+metreo alerts                     # texto
+metreo alerts --json              # um documento JSON
+metreo alerts pace                # situação do alerta de ritmo
+metreo alerts pace --deficit 10   # liga, com déficit do ICS a partir de 10 pp
+metreo alerts pace --off          # desliga
+metreo alerts notify              # situação das notificações
+metreo alerts notify --off        # desliga (--on liga)
 ```
 
 **Quem avalia:** `codex collect`, `antigravity collect`, `opencode-go collect` e `health collect`, ao terminar com código 0 ou 1, inclusive quando a coleta falhou, foi pulada ou já havia outra em andamento. A TUI roda essas coletas e por isso também mantém os alertas em dia. A captura da statusline do Claude Code **não** avalia: se nada além do Claude Code rodar, os alertas dele só mudam quando alguém executar uma coleta (por exemplo, `metreo health collect`) ou abrir a TUI. O motor não informa quando foi a última avaliação: antes da primeira, aparece `nenhum alerta ativo`.
@@ -351,7 +423,7 @@ O cartão tem três partes. No topo, em negrito, o gargalo. No meio, as janelas,
 ```
 
 ```bash
-uv run metreo tui
+metreo tui
 ```
 
 | Tecla | Ação |
@@ -404,7 +476,7 @@ Precisa do Python 3.14 ou mais novo em `/usr/bin/python3`, da extensão `ubuntu-
 
 ```bash
 sudo apt install python3-gi gir1.2-ayatanaappindicator3-0.1
-uv run metreo indicator
+metreo indicator
 ```
 
 Roda em primeiro plano, sem instalar serviço nem autostart, e sai por `Sair`, `SIGINT`, `SIGTERM` ou `SIGHUP`. Só há um por sessão.
@@ -415,14 +487,14 @@ Roda em primeiro plano, sem instalar serviço nem autostart, e sai por `Sair`, `
 
 **Sem a chave:** os alertas de franquia dependem da chave do histórico, lida do cofre de segredos e nunca criada pelo indicador. Sem ela (ou com o cofre bloqueado, que pode pedir a senha), o menu avisa, mostra o resto e só volta a consultar o cofre depois de 10 min ou em `Tentar ler os alertas de franquia de novo`.
 
-**Para iniciar com a sessão**, se quiser, crie você mesmo `~/.config/autostart/metreo-indicator.desktop`, com o caminho absoluto do `metreo` do seu ambiente:
+**Para iniciar com a sessão**, se quiser, crie você mesmo `~/.config/autostart/metreo-indicator.desktop`, com o caminho absoluto do `metreo`:
 
 ```ini
 [Desktop Entry]
 Type=Application
 Name=METREO
 Comment=Franquia dos harnesses no painel
-Exec=/home/SEU_USUARIO/metreo/.venv/bin/metreo indicator
+Exec=/usr/bin/metreo indicator
 Terminal=false
 ```
 
@@ -561,9 +633,11 @@ Pré-requisitos: Python 3.14 (`.python-version`) e [`uv`](https://docs.astral.sh
 make install   # Sincroniza o ambiente a partir de uv.lock (uv sync --frozen)
 make lint      # Executa ruff check e ruff format --check
 make test      # Executa a suíte pytest (estrutura, fronteiras AST e CLI)
+make deb       # Gera o pacote .deb do commit atual em dist/
+make verify-deb  # Verifica o pacote num contêiner limpo (precisa de Docker e de rede)
 ```
 
-Execução mínima da CLI:
+No clone, os comandos rodam pelo ambiente de desenvolvimento, com `uv run`:
 
 ```bash
 uv run metreo --version
