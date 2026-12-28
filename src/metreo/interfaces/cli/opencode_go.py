@@ -1,7 +1,8 @@
 """Comandos `metreo opencode-go collect` e `metreo opencode-go key` (SPEC-8).
 
-Ordem da coleta: diretório e trava single-flight, intervalo mínimo, chave, consulta,
-conversão e gravação. Nenhuma mensagem leva texto da fonte, e a chave nunca é impressa.
+Ordem da coleta: diretório e trava single-flight, cooldown ou intervalo mínimo, chave,
+identidade da leitura, consulta, conversão e gravação. Nenhuma mensagem leva texto da fonte,
+e a chave nunca é impressa.
 """
 
 import getpass
@@ -16,10 +17,16 @@ from functools import wraps
 from pathlib import Path
 
 from metreo.collectors import opencode_go, secret_store
-from metreo.collectors.opencode_go import KeyProblem, KeySource, OpenCodeGoFailure, Route
-from metreo.core.merge import CollectionResult, merge_snapshot
+from metreo.collectors.opencode_go import (
+    KeyProblem,
+    KeyResolution,
+    KeySource,
+    OpenCodeGoFailure,
+    Route,
+)
+from metreo.core.merge import CollectionResult, discard_readings, merge_snapshot
 from metreo.core.snapshot import CollectorStatus, FailureReason, Harness
-from metreo.storage import files
+from metreo.storage import cooldown, files, source_identity
 from metreo.storage.records import CorruptState
 from metreo.storage.snapshots import load_snapshot_strict as load_snapshot
 from metreo.storage.snapshots import save_snapshot
@@ -120,17 +127,30 @@ def _locked(directory: Path, force: bool, now: Callable[[], datetime], route: Ro
     path = directory / "snapshot.json"
     lock = directory / "snapshot.lock"
 
-    # Passo 2: intervalo mínimo, com a trava curta solta antes da consulta.
+    target = route if route is not None else opencode_go.ROUTES[0]
+    urls = (target.url,)
+
+    # Passo 2: cooldown ou intervalo mínimo, com a trava curta solta antes da consulta.
+    checked_at = now()
     try:
         with files.locked(lock, time.monotonic() + LOCK_SECONDS):
             previous = load_snapshot(path, Harness.OPENCODE_GO)
+        try:
+            until = cooldown.active_until(directory, urls, checked_at)
+        except CorruptState:  # descartável: o próximo 429 o substitui
+            until = None
     except CorruptState:
         _say(_CORRUPT_STATE)
         return 1
     except OSError:
         _say(_STATE_ERROR)
         return 1
-    if not force and previous is not None and previous.last_attempt_at is not None:
+    if (
+        until is None
+        and not force
+        and previous is not None
+        and previous.last_attempt_at is not None
+    ):
         failed = previous.status is CollectorStatus.FAILED
         interval = INTERVAL_AFTER_FAILURE if failed else INTERVAL
         if timedelta(0) <= now() - previous.last_attempt_at < interval:
@@ -144,12 +164,52 @@ def _locked(directory: Path, force: bool, now: Callable[[], datetime], route: Ro
             return 0
     generation = previous.generation if previous is not None else 0
 
-    # Passos 3 a 5: chave, consulta e conversão.
+    # Passo 3: chave.
     attempted_at = now()
-    result, message = _consult(attempted_at, generation, now, route)
+    try:
+        resolution = opencode_go.resolve_key(os.environ)
+    except Exception:
+        resolution = None
 
-    # Passo 6: gravação, com os sinais de volta ao padrão.
+    # Passo 4: a leitura gravada tem de ser desta chave e deste endpoint, antes da rede.
+    if resolution is not None and resolution.key is not None:
+        try:
+            if not source_identity.matches(directory, target.url, resolution.key):
+                with files.locked(lock, time.monotonic() + LOCK_SECONDS):
+                    files.remove_leftovers(directory)
+                    stored = load_snapshot(path, Harness.OPENCODE_GO)
+                    if stored is not None:
+                        discarded = discard_readings(stored, attempted_at)
+                        save_snapshot(path, discarded)
+                        generation = discarded.generation
+                # Só depois do snapshot: uma interrupção aqui repete o descarte.
+                source_identity.record(directory, target.url, resolution.key)
+        except CorruptState:
+            _say(_CORRUPT_STATE)
+            return 1
+        except OSError:
+            _say(_STATE_ERROR)
+            return 1
+
+    # Passo 5: em cooldown, nada de rede, mesmo com `--force` ou com problema na chave.
+    if until is not None:
+        _say(
+            "opencode-go: coleta adiada: limite de requisições atingido (http_429); "
+            f"nova tentativa em {cooldown.remaining_seconds(until, checked_at)} s"
+        )
+        return 1
+
+    # Passo 6: consulta e conversão.
+    result, message, rate_limited = _consult(resolution, attempted_at, generation, now, target)
+
+    # Passo 7: gravação, com os sinais de volta ao padrão. O cooldown vem antes.
     _default_signals()
+    cooldown_failed = False
+    if rate_limited:
+        try:
+            cooldown.start(directory, urls, now())
+        except OSError:
+            cooldown_failed = True
     try:
         with files.locked(lock, time.monotonic() + LOCK_SECONDS):
             files.remove_leftovers(directory)
@@ -164,33 +224,39 @@ def _locked(directory: Path, force: bool, now: Callable[[], datetime], route: Ro
         _say(_STATE_ERROR)
         return 1
 
+    if cooldown_failed:
+        _say(_STATE_ERROR)
+        return 1
     if message is not None:
         _say(message)
     return 0 if result.status in (CollectorStatus.OK, CollectorStatus.WAITING) else 1
 
 
 def _consult(
+    resolution: KeyResolution | None,
     attempted_at: datetime,
     generation: int,
     now: Callable[[], datetime],
-    route: Route | None,
-) -> tuple[CollectionResult, str | None]:
+    target: Route,
+) -> tuple[CollectionResult, str | None, bool]:
+    """Resultado, mensagem e se a API respondeu 429. `resolution` é `None` se ela falhou."""
+
     def failure(reason: FailureReason) -> CollectionResult:
         return opencode_go.failure_result(reason, attempted_at=attempted_at, generation=generation)
 
     internal = FailureReason.INTERNAL_ERROR
-    target = route if route is not None else opencode_go.ROUTES[0]
+    if resolution is None:
+        return failure(internal), _failure_message(internal), False
+    if resolution.problem is not None:
+        return failure(FailureReason.AUTH_ERROR), _KEY_FAILURE[resolution.problem], False
     try:
-        resolution = opencode_go.resolve_key(os.environ)
-        if resolution.problem is not None:
-            return failure(FailureReason.AUTH_ERROR), _KEY_FAILURE[resolution.problem]
         assert resolution.key is not None
         read = opencode_go.fetch_usage(resolution.key, target, now=now)
     except OpenCodeGoFailure as error:
         message = _REJECTED if error.rejected else _failure_message(error.reason)
-        return failure(error.reason), message
+        return failure(error.reason), message, error.rate_limited
     except Exception:
-        return failure(internal), _failure_message(internal)
+        return failure(internal), _failure_message(internal), False
 
     try:
         result = target.convert(
@@ -200,12 +266,12 @@ def _consult(
             generation=generation,
         )
     except Exception:
-        return failure(internal), _failure_message(internal)
+        return failure(internal), _failure_message(internal), False
     if result.status is CollectorStatus.WAITING:
-        return result, "opencode-go: a resposta não trouxe nenhuma janela de limite"
+        return result, "opencode-go: a resposta não trouxe nenhuma janela de limite", False
     if result.status is CollectorStatus.FAILED:
-        return result, _failure_message(result.failure_reason)
-    return result, None
+        return result, _failure_message(result.failure_reason), False
+    return result, None, False
 
 
 def _failure_message(reason: FailureReason) -> str:

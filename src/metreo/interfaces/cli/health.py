@@ -16,7 +16,7 @@ from metreo.collectors import provider_status
 from metreo.collectors.provider_status import ProviderStatusFailure, Source
 from metreo.core.provider_health import Provider, QueryResult, failed_health
 from metreo.core.snapshot import FailureReason
-from metreo.storage import files, provider_health
+from metreo.storage import cooldown, files, provider_health
 from metreo.storage.records import CorruptState
 from metreo.storage.snapshots import ReadError
 
@@ -126,6 +126,19 @@ def _provider(source: Source, force: bool, now: Callable[[], datetime]) -> bool:
 def _locked(state: Path, source: Source, force: bool, now: Callable[[], datetime]) -> bool:
     provider = source.provider
     previous = provider_health.load(state, provider)
+    directory = provider_health.directory(state, provider)
+    checked_at = now()
+    try:
+        until = cooldown.active_until(directory, source.urls, checked_at)
+    except CorruptState:  # descartável: o próximo 429 o substitui
+        until = None
+    if until is not None:
+        _say(
+            provider,
+            "consulta adiada: limite de requisições atingido (http_429); "
+            f"nova tentativa em {cooldown.remaining_seconds(until, checked_at)} s",
+        )
+        return True
     if not force and previous is not None and previous.last_attempt_at is not None:
         if timedelta(0) <= now() - previous.last_attempt_at < INTERVAL:
             # Só o pulo depois de sucesso é silencioso: uma falha não pode parecer êxito.
@@ -139,13 +152,20 @@ def _locked(state: Path, source: Source, force: bool, now: Callable[[], datetime
             return True
 
     attempted_at = now()
+    rate_limited = False
     try:
         health = provider_status.fetch_health(source, attempted_at=attempted_at, now=now)
     except ProviderStatusFailure as error:
         health = failed_health(provider, previous, error.reason, attempted_at)
+        rate_limited = error.rate_limited
     except Exception:
         health = failed_health(provider, previous, FailureReason.INTERNAL_ERROR, attempted_at)
-    provider_health.save(state, health)
+    try:
+        if rate_limited:
+            cooldown.start(directory, source.urls, now())
+    finally:
+        # Mesmo sem o cooldown gravado, a falha fica registrada e vale o intervalo mínimo.
+        provider_health.save(state, health)
 
     if health.failure_reason is None:
         return False

@@ -283,10 +283,13 @@ class UsageRead:
 class OpenCodeGoFailure(Exception):
     """Falha da consulta, com motivo fixo do METREO e nenhum texto da fonte."""
 
-    def __init__(self, reason: FailureReason, rejected: bool = False) -> None:
+    def __init__(
+        self, reason: FailureReason, rejected: bool = False, rate_limited: bool = False
+    ) -> None:
         super().__init__(reason.value)
         self.reason = reason
         self.rejected = rejected
+        self.rate_limited = rate_limited
 
 
 def fetch_usage(
@@ -314,7 +317,7 @@ def fetch_usage(
     except http_json.HttpJsonFailure as error:
         rejected = error.status in (401, 403)
         reason = FailureReason.AUTH_ERROR if rejected else error.reason
-        failure = OpenCodeGoFailure(reason, rejected)
+        failure = OpenCodeGoFailure(reason, rejected, error.status == 429)
     # Fora do `except`: nenhuma exceção segue encadeada à falha.
     if failure is not None:
         raise failure

@@ -17,6 +17,7 @@ from metreo.collectors import opencode_go, secret_store
 from metreo.collectors.opencode_go import Route
 from metreo.interfaces.cli import opencode_go as cli
 from metreo.interfaces.cli.main import main
+from metreo.storage import cooldown, source_identity
 from opencode_fakes import (
     SAMPLE,
     SENTINEL,
@@ -477,47 +478,48 @@ def test_usage_errors_never_repeat_what_was_typed(env, command):
 
 def test_ca14_last_valid_reading_survives_each_failure(env):
     env.stored_key()
+    # Um servidor só: outra porta seria outro endpoint, e a leitura seria descartada.
     with FakeServer(json_responder()) as server:
         assert env.collect(server.route, now=T0)[0] == 0
-    first = env.snapshot()
-    values = {(m["window"], m["remaining_percent"], m["observed_at"]) for m in first["metrics"]}
-    assert len(values) == 3
+        first = env.snapshot()
+        values = {(m["window"], m["remaining_percent"], m["observed_at"]) for m in first["metrics"]}
+        assert len(values) == 3
 
-    def slow(handler: Handler) -> None:
-        handler.server.release.wait(3)
+        def slow(handler: Handler) -> None:
+            handler.server.release.wait(3)
 
-    env.monkeypatch.setattr(opencode_go, "SOCKET_TIMEOUT", 0.5)
-    original = opencode_go.fetch_usage
-    env.monkeypatch.setattr(
-        opencode_go, "fetch_usage", lambda *a, **k: original(*a, **k, socket_timeout=0.5)
-    )
-    scenarios = [
-        (slow, "timeout"),
-        (json_responder(status=401), "auth_error"),
-        (json_responder({"usage": {"weekly": {"percent": "x"}}}), "schema_drift"),
-        (json_responder(status=503), "http_error"),
-    ]
-    last_attempt = first["last_attempt_at"]
-    for minute, (responder, reason) in enumerate(scenarios, start=1):
-        with FakeServer(responder) as server:
+        env.monkeypatch.setattr(opencode_go, "SOCKET_TIMEOUT", 0.5)
+        original = opencode_go.fetch_usage
+        env.monkeypatch.setattr(
+            opencode_go, "fetch_usage", lambda *a, **k: original(*a, **k, socket_timeout=0.5)
+        )
+        scenarios = [
+            (slow, "timeout"),
+            (json_responder(status=401), "auth_error"),
+            (json_responder({"usage": {"weekly": {"percent": "x"}}}), "schema_drift"),
+            (json_responder(status=503), "http_error"),
+        ]
+        last_attempt = first["last_attempt_at"]
+        for minute, (responder, reason) in enumerate(scenarios, start=1):
+            server.responder = responder
             assert env.collect(server.route, now=T0 + timedelta(minutes=minute))[0] == 1
-        current = env.snapshot()
-        assert (current["status"], current["failure_reason"]) == ("failed", reason)
-        assert current["last_success_at"] == first["last_success_at"]
-        assert current["last_attempt_at"] > last_attempt
-        last_attempt = current["last_attempt_at"]
-        assert {
-            (m["window"], m["remaining_percent"], m["observed_at"]) for m in current["metrics"]
-        } == values
-        assert {m["availability"] for m in current["metrics"]} == {"unavailable"}
+            current = env.snapshot()
+            assert (current["status"], current["failure_reason"]) == ("failed", reason)
+            assert current["last_success_at"] == first["last_success_at"]
+            assert current["last_attempt_at"] > last_attempt
+            last_attempt = current["last_attempt_at"]
+            assert {
+                (m["window"], m["remaining_percent"], m["observed_at"]) for m in current["metrics"]
+            } == values
+            assert {m["availability"] for m in current["metrics"]} == {"unavailable"}
 
-    only_weekly = {"usage": {"weekly": SAMPLE["usage"]["weekly"]}}
-    with FakeServer(json_responder(only_weekly)) as server:
+        only_weekly = {"usage": {"weekly": SAMPLE["usage"]["weekly"]}}
+        server.responder = json_responder(only_weekly)
         assert env.collect(server.route, now=T0 + timedelta(minutes=10))[0] == 0
-    final = env.snapshot()
-    assert (final["status"], final["failure_reason"]) == ("ok", None)
-    availability = {m["window"]: m["availability"] for m in final["metrics"]}
-    assert availability == {"5h": "unavailable", "7d": "available", "monthly": "unavailable"}
+        final = env.snapshot()
+        assert (final["status"], final["failure_reason"]) == ("ok", None)
+        availability = {m["window"]: m["availability"] for m in final["metrics"]}
+        assert availability == {"5h": "unavailable", "7d": "available", "monthly": "unavailable"}
 
 
 # CA15 ------------------------------------------------------------------------------------
@@ -627,6 +629,10 @@ def test_ca16_lock_released_during_query_and_busy_in_step_6(env):
     env.stored_key()
     with FakeServer(json_responder()) as server:
         assert env.collect(server.route)[0] == 0
+        _busy_in_step_6(env, server)
+
+
+def _busy_in_step_6(env, server):
     before = env.snapshot_path.read_bytes()
     marker = env.root / "holder-pronto"
     holders: list[subprocess.Popen] = []
@@ -649,8 +655,8 @@ def test_ca16_lock_released_during_query_and_busy_in_step_6(env):
         handler.send_json(SAMPLE)
 
     try:
-        with FakeServer(respond_after_lock) as server:
-            code, _, err = env.collect(server.route, now=T0 + timedelta(minutes=1))
+        server.responder = respond_after_lock
+        code, _, err = env.collect(server.route, now=T0 + timedelta(minutes=1))
     finally:
         for holder in holders:
             holder.kill()
@@ -747,7 +753,8 @@ RUNNER = (
 def spawn(env: GoEnv, url: str, **extra: str) -> subprocess.Popen:
     return subprocess.Popen(
         [sys.executable, "-c", RUNNER, url],
-        env=env.child_env(**extra),
+        # O filho importa o mesmo código que o teste, também numa worktree sem instalação.
+        env=env.child_env(PYTHONPATH=str(Path(opencode_go.__file__).parents[2]), **extra),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -762,8 +769,8 @@ def test_ca18_signal_during_the_query(env, signum, code):
     env.stored_key()
     with FakeServer(json_responder()) as server:
         env.collect(server.route)
-    before = env.snapshot_path.read_bytes()
-    with FakeServer(hanging_responder) as server:
+        before = env.snapshot_path.read_bytes()
+        server.responder = hanging_responder
         process = spawn(env, server.url, METREO_OPENCODE_GO_API_KEY=SENTINEL)
         assert server.arrived.wait(10)
         process.send_signal(signum)
@@ -947,3 +954,361 @@ def test_ca20_other_collectors_are_untouched(env):
     env.run("key", "clear")
 
     assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in others] == before
+
+
+# Issue #70: cooldown de 429 e identidade da leitura --------------------------------------
+
+ADIADA = "opencode-go: coleta adiada: limite de requisições atingido (http_429); nova tentativa em "
+HTTP_ERROR = "opencode-go: falha na coleta (http_error)\n"
+OTHER_KEY = "sk-outra-chave-0123456789"
+
+
+def too_many(handler: Handler) -> None:
+    handler.send_json({"erro": "x"}, 429)
+
+
+def seconds(value: float) -> datetime:
+    return T0 + timedelta(seconds=value)
+
+
+def source_path(env: GoEnv) -> Path:
+    return env.directory / "source.json"
+
+
+def cooldown_path(env: GoEnv) -> Path:
+    return env.directory / "cooldown.json"
+
+
+def reading(snapshot: dict) -> set:
+    return {(m["window"], m["remaining_percent"], m["observed_at"]) for m in snapshot["metrics"]}
+
+
+def assert_discarded(env: GoEnv) -> None:
+    snapshot = env.snapshot()
+    assert (snapshot["metrics"], snapshot["last_success_at"]) == ([], None)
+    assert snapshot["drift_findings"] == []
+
+
+@pytest.mark.parametrize("size", [10, 1_100_000])
+def test_429_starts_the_cooldown_whatever_the_body(env, size):
+    env.stored_key()
+    with FakeServer(json_responder({"x": "a" * size}, 429)) as server:
+        assert env.collect(server.route) == (1, "", HTTP_ERROR)
+        assert cooldown_path(env).exists()
+        assert env.snapshot()["failure_reason"] == "http_error"
+
+
+@pytest.mark.parametrize("failure", [302, 401, 403, 404, 500, 503, "timeout", "network"])
+def test_other_failures_do_not_start_a_cooldown(env, failure):
+    env.stored_key()
+    original = opencode_go.fetch_usage
+    env.monkeypatch.setattr(
+        opencode_go, "fetch_usage", lambda *a, **k: original(*a, **k, socket_timeout=0.3)
+    )
+    responder = hanging_responder if failure == "timeout" else json_responder(status=500)
+    if isinstance(failure, int):
+        responder = json_responder(status=failure)
+    with FakeServer(responder) as server:
+        route = server.route
+        if failure == "network":
+            route = route_for(f"http://127.0.0.1:{closed_port()}/x")
+        assert env.collect(route)[0] == 1
+    assert not cooldown_path(env).exists()
+
+
+def test_cooldown_blocks_for_300_seconds_then_resumes(env):
+    env.stored_key()
+    with FakeServer(too_many) as server:
+        assert env.collect(server.route, now=T0)[0] == 1
+        server.responder = json_responder()
+        for moment, left in ((0, 300), (0.5, 300), (150, 150), (299, 1)):
+            for force in (False, True):
+                got = env.collect(server.route, force=force, now=seconds(moment))
+                assert got == (1, "", f"{ADIADA}{left} s\n")
+        assert len(server.requests) == 1
+
+        server.responder = too_many
+        assert env.collect(server.route, force=False, now=seconds(300))[0] == 1
+        server.responder = json_responder()
+        assert env.collect(server.route, now=seconds(599))[2] == f"{ADIADA}1 s\n"
+        assert env.collect(server.route, force=False, now=seconds(600)) == (0, "", "")
+        assert len(server.requests) == 3
+        assert env.snapshot()["status"] == "ok"
+
+
+def test_cooldown_started_in_the_future_does_not_block(env):
+    env.stored_key()
+    with FakeServer(too_many) as server:
+        env.collect(server.route, now=T0)
+        server.responder = json_responder()
+        assert env.collect(server.route, now=seconds(-10)) == (0, "", "")
+        assert len(server.requests) == 2
+
+
+def test_429_keeps_the_last_reading_of_the_same_identity(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route, now=T0)
+        first = env.snapshot()
+        server.responder = too_many
+        assert env.collect(server.route, now=seconds(60))[0] == 1
+        limited = env.snapshot_path.read_bytes()
+        assert env.collect(server.route, now=seconds(61))[0] == 1
+    assert env.snapshot_path.read_bytes() == limited
+    current = env.snapshot()
+    assert (current["status"], current["failure_reason"]) == ("failed", "http_error")
+    assert reading(current) == reading(first) and len(reading(first)) == 3
+    assert current["last_success_at"] == first["last_success_at"]
+    assert {m["availability"] for m in current["metrics"]} == {"unavailable"}
+
+
+@pytest.mark.parametrize("force", [True, False])
+def test_two_processes_send_a_single_request_under_429(env, force):
+    def slow_429(handler: Handler) -> None:
+        handler.server.release.wait(1)
+        too_many(handler)
+
+    with FakeServer(slow_429) as server:
+        running = [spawn(env, server.url, METREO_OPENCODE_GO_API_KEY=SENTINEL) for _ in range(2)]
+        for process in running:
+            process.communicate(timeout=20)
+        assert len(server.requests) == 1
+        later = spawn(env, server.url, METREO_OPENCODE_GO_API_KEY=SENTINEL)
+        _, err = later.communicate(timeout=20)
+        assert later.returncode == 1 and ADIADA.encode() in err
+        assert len(server.requests) == 1
+
+
+def test_cooldown_is_per_endpoint_and_independent_from_health(env):
+    env.stored_key()
+    health_directory = env.xdg / "metreo" / "provider_health" / "opencode"
+    with FakeServer(too_many) as server:
+        health_directory.mkdir(parents=True)
+        cooldown.start(health_directory, (server.url,), T0)
+        assert env.collect(server.route, now=T0)[2] == HTTP_ERROR
+    with FakeServer(json_responder()) as other:
+        assert env.collect(other.route, now=seconds(1)) == (0, "", "")
+        assert len(other.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{",
+        b'{"schema_version": 2, "entries": []}',
+        b'{"schema_version": 1, "entries": [{"endpoint": "a", "started_at": "x", "y": 1}]}',
+    ],
+)
+def test_invalid_cooldown_is_ignored_and_replaced(env, content):
+    env.stored_key()
+    env.directory.mkdir(parents=True)
+    cooldown_path(env).write_bytes(content)
+    with FakeServer(too_many) as server:
+        assert env.collect(server.route, now=T0)[2] == HTTP_ERROR
+        assert env.collect(server.route, now=seconds(1))[2] == f"{ADIADA}299 s\n"
+
+
+def test_unreadable_cooldown_exits_1_without_a_request(env):
+    env.stored_key()
+    cooldown_path(env).mkdir(parents=True)  # ler um diretório é erro do sistema
+    with FakeServer(json_responder()) as server:
+        assert env.collect(server.route) == (1, "", STATE_ERROR)
+    assert server.requests == []
+
+
+def test_unwritable_cooldown_exits_1_with_the_state_message(env):
+    env.stored_key()
+
+    def denied(*args, **kwargs):
+        raise PermissionError
+
+    env.monkeypatch.setattr(cooldown, "write_entries", denied)
+    with FakeServer(too_many) as server:
+        assert env.collect(server.route) == (1, "", STATE_ERROR)
+    assert env.snapshot()["failure_reason"] == "http_error"
+
+
+def test_same_key_keeps_the_reading_even_from_the_variable(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+        first, identity = env.snapshot(), source_path(env).read_bytes()
+        env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", SENTINEL)
+        server.responder = json_responder(status=500)
+        assert env.collect(server.route, now=seconds(60))[0] == 1
+    assert reading(env.snapshot()) == reading(first)
+    assert env.snapshot()["generation"] == first["generation"]
+    assert source_path(env).read_bytes() == identity
+
+
+@pytest.mark.parametrize("change", ["key", "endpoint"])
+def test_new_identity_discards_the_reading_before_the_request(env, change):
+    env.stored_key()
+    with FakeServer(json_responder()) as server, FakeServer(json_responder()) as other:
+        env.collect(server.route)
+        server.responder = json_responder({"usage": []})
+        env.collect(server.route, now=seconds(60))
+        assert env.snapshot()["drift_findings"] and env.snapshot()["metrics"]
+        target = server
+        if change == "key":
+            env.stored_key(OTHER_KEY)
+        else:
+            target = other
+        target.responder = json_responder(status=500)
+        assert env.collect(target.route, now=seconds(120))[0] == 1
+        assert_discarded(env)
+        target.responder = json_responder({"usage": {"weekly": SAMPLE["usage"]["weekly"]}})
+        assert env.collect(target.route, now=seconds(180))[0] == 0
+    assert [m["window"] for m in env.snapshot()["metrics"]] == ["7d"]
+
+
+def test_key_change_during_the_cooldown_discards_without_a_request(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+        server.responder = too_many
+        env.collect(server.route, now=seconds(60))
+        before = env.snapshot()
+        env.stored_key(OTHER_KEY)
+        got = env.collect(server.route, force=False, now=seconds(61))
+        assert got == (1, "", f"{ADIADA}299 s\n")
+        assert len(server.requests) == 2
+    assert_discarded(env)
+    assert env.snapshot()["generation"] == before["generation"] + 1
+    assert env.snapshot()["last_attempt_at"] == before["last_attempt_at"]
+
+
+@pytest.mark.parametrize("limited", [False, True], ids=["livre", "em-cooldown"])
+@pytest.mark.parametrize("damage", ["ausente", "corrompido", "versao"])
+def test_reading_without_a_valid_source_is_discarded(env, damage, limited):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+        if limited:
+            server.responder = too_many
+            env.collect(server.route, now=seconds(60))
+        else:
+            server.responder = json_responder(status=500)
+        if damage == "ausente":
+            source_path(env).unlink()
+        elif damage == "corrompido":
+            source_path(env).write_bytes(b"{")
+        else:
+            source_path(env).write_bytes(b'{"schema_version": 2, "entries": []}')
+        sent = len(server.requests)
+        assert env.collect(server.route, now=seconds(120))[0] == 1
+        assert len(server.requests) == sent + (0 if limited else 1)
+        assert_discarded(env)
+        assert source_identity.matches(env.directory, server.url, SENTINEL)
+
+
+@pytest.mark.parametrize("problem", ["missing", "invalid", "unavailable"])
+def test_key_problem_discards_nothing(env, problem):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+        first, identity = env.snapshot(), source_path(env).read_bytes()
+        env.probe(problem == "missing")
+        if problem == "invalid":
+            env.monkeypatch.setenv("METREO_OPENCODE_GO_API_KEY", "com espaço")
+        else:
+            env.tool.setup(code=1, stderr=b"" if problem == "missing" else b"x")
+        assert env.collect(server.route, now=seconds(60))[0] == 1
+    assert reading(env.snapshot()) == reading(first)
+    assert source_path(env).read_bytes() == identity
+
+
+def test_interruption_between_the_discard_and_the_source_is_detected_again(env):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+        identity = source_path(env).read_bytes()
+        env.stored_key(OTHER_KEY)
+
+        def interrupt(*args):
+            raise cli._Interrupt(signal.SIGTERM)
+
+        with env.monkeypatch.context() as patch:
+            patch.setattr(source_identity, "record", interrupt)
+            assert env.collect(server.route, now=seconds(60))[0] == 143
+        assert_discarded(env)
+        assert source_path(env).read_bytes() == identity
+        server.responder = json_responder(status=500)
+        assert env.collect(server.route, now=seconds(120))[0] == 1
+    assert_discarded(env)
+    assert source_identity.matches(env.directory, server.url, OTHER_KEY)
+
+
+@pytest.mark.parametrize("limited", [False, True], ids=["livre", "em-cooldown"])
+@pytest.mark.parametrize("failing", ["leitura", "snapshot", "source"])
+def test_system_error_on_the_identity_stops_before_the_request(env, failing, limited):
+    env.stored_key()
+    with FakeServer(json_responder()) as server:
+        env.collect(server.route)
+        if limited:
+            server.responder = too_many
+            env.collect(server.route, now=seconds(60))
+        env.stored_key(OTHER_KEY)
+        snapshot = env.snapshot_path.read_bytes()
+        identity = source_path(env).read_bytes()
+        sent = len(server.requests)
+
+        def denied(*args, **kwargs):
+            raise PermissionError
+
+        with env.monkeypatch.context() as patch:
+            if failing == "leitura":
+                patch.setattr(source_identity, "read_entries", denied)
+            elif failing == "snapshot":
+                patch.setattr(cli, "save_snapshot", denied)
+            else:
+                patch.setattr(source_identity, "write_entries", denied)
+            assert env.collect(server.route, now=seconds(120)) == (1, "", STATE_ERROR)
+        assert len(server.requests) == sent
+        assert source_path(env).read_bytes() == identity
+        if failing == "source":
+            assert_discarded(env)
+        else:
+            assert env.snapshot_path.read_bytes() == snapshot
+        env.collect(server.route, now=seconds(180))
+    assert source_identity.matches(env.directory, server.url, OTHER_KEY)
+
+
+def test_key_stays_out_of_the_cooldown_and_source_files(env):
+    env.stored_key()
+    outputs: list[str] = []
+
+    def echo_429(handler: Handler) -> None:
+        handler.send(429, json.dumps({"erro": SENTINEL}).encode(), {"X-Eco": SENTINEL})
+
+    with FakeServer(echo_429) as server:
+        outputs.extend(env.collect(server.route, now=T0)[1:])
+        outputs.extend(env.collect(server.route, now=seconds(1))[1:])
+    assert cooldown_path(env).exists() and source_path(env).exists()
+    assert SENTINEL not in files_text(env.directory) + "".join(outputs)
+    assert all(SENTINEL not in " ".join(call["argv"]) for call in env.tool.calls())
+
+    first = json.loads(source_path(env).read_text())["entries"][0]["fingerprint"]
+    env.monkeypatch.setenv("XDG_STATE_HOME", str(env.root / "outro"))
+    directory = env.root / "outro" / "metreo" / "opencode_go"
+    directory.mkdir(parents=True)
+    source_identity.record(directory, server.url, SENTINEL)
+    second = json.loads((directory / "source.json").read_text())["entries"][0]["fingerprint"]
+    assert first != second
+
+
+def test_new_files_are_private_and_drop_leftovers(env):
+    env.stored_key()
+    env.directory.mkdir(parents=True)
+    leftovers = [env.directory / f".metreo-{name}-tmp-morto" for name in ("cooldown", "source")]
+    for leftover in leftovers:
+        leftover.write_text("x")
+    previous = os.umask(0)
+    try:
+        with FakeServer(too_many) as server:
+            env.collect(server.route)
+    finally:
+        os.umask(previous)
+    for path in (cooldown_path(env), source_path(env)):
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert not any(leftover.exists() for leftover in leftovers)

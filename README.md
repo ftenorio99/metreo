@@ -126,14 +126,18 @@ secret-tool lookup application fabrica-monitor provider opencode-go | uv run met
 
 Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de configurar a chave. A consulta usa só `https://opencode.ai/inference/go/v1/usage`, nunca segue redirecionamentos e respeita as variáveis de proxy do ambiente.
 
-**O que é gravado:** só `$XDG_STATE_HOME/metreo/opencode_go/snapshot.json` (sem a variável, `~/.local/state/metreo/opencode_go/`), com as janelas de 5 h, 7 dias e mensal. A resposta não identifica a conta, e nada é derivado da chave. Uma falha preserva a última leitura válida, marcada como indisponível. A coleta também [avalia os alertas](#alertas), que ficam em `alerts/`.
+**Limite de requisições (HTTP 429):** a coleta falha com `http_error` e suspende as requisições por 5 minutos. Nesse período ela sai com 1 e diz em quantos segundos haverá nova tentativa; `--force` não fura o cooldown, e trocar a chave não o encerra. A última leitura da mesma chave fica preservada, marcada como indisponível. O `Retry-After` não é lido.
+
+**Troca de chave ou de endpoint:** a leitura gravada é descartada antes da consulta nova, para não atribuir a uma conta os números de outra. Passar a mesma chave do cofre para a variável não descarta nada. Como o pulo pelo intervalo mínimo não consulta a chave, use `--force` para aplicar a troca na hora. A primeira coleta depois de atualizar o METREO também descarta a leitura já gravada, cuja origem não está registrada.
+
+**O que é gravado:** só `$XDG_STATE_HOME/metreo/opencode_go/snapshot.json` (sem a variável, `~/.local/state/metreo/opencode_go/`), com as janelas de 5 h, 7 dias e mensal, e, no mesmo diretório, `source.json` e, depois de um 429, `cooldown.json`, todos com permissão `0600`. A resposta não identifica a conta. O `source.json` guarda só um HMAC com sal aleatório do endpoint e da chave, para reconhecer a troca; a chave nunca é gravada. Uma falha com a mesma chave preserva a última leitura válida, marcada como indisponível. A coleta também [avalia os alertas](#alertas), que ficam em `alerts/`.
 
 **Códigos de saída de `collect`:**
 
 | Código | Situação |
 |---|---|
 | 0 | leitura gravada, resposta sem janelas, consulta pulada pelo intervalo depois de sucesso ou outra coleta em andamento |
-| 1 | chave ausente, inválida, recusada ou cofre indisponível (`auth_error`), outra falha na coleta, consulta pulada depois de uma falha, `snapshot.json` corrompido (preservado) ou estado do METREO inacessível |
+| 1 | chave ausente, inválida, recusada ou cofre indisponível (`auth_error`), outra falha na coleta, consulta pulada depois de uma falha, adiada pelo cooldown de um 429, `snapshot.json` corrompido (preservado) ou estado do METREO inacessível |
 | 2 | erro de uso (opção desconhecida, valor ausente, ação ausente) |
 | 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
 
@@ -162,14 +166,16 @@ O Antigravity fica sem fonte porque não há página oficial de status do produt
 
 **Rede:** só `GET` por HTTPS, sem credenciais, sem seguir redirecionamentos, com respostas de até 1 MiB, 5 s por operação de rede e 10 s por requisição. A resolução de DNS do sistema pode passar desses prazos. As variáveis de proxy do ambiente são respeitadas. A consulta revela ao provedor o seu IP e a versão do METREO.
 
-**O que é gravado:** `$XDG_STATE_HOME/metreo/provider_health/<provedor>/health.json` (sem a variável, `~/.local/state/metreo/...`). Uma falha registra o motivo e preserva o estado e os incidentes da última leitura válida. Ao terminar, o comando também [avalia os alertas](#alertas): essa avaliação lê os snapshots de franquia dos quatro harnesses e grava em `alerts/`.
+**Limite de requisições (HTTP 429):** o provedor que responde 429 fica 5 minutos sem requisições, mesmo com `--force`. A consulta adiada sai com 1, não altera o `health.json` dele e não impede a dos outros.
+
+**O que é gravado:** `$XDG_STATE_HOME/metreo/provider_health/<provedor>/health.json` (sem a variável, `~/.local/state/metreo/...`). Uma falha registra o motivo e preserva o estado e os incidentes da última leitura válida. Depois de um 429, o mesmo diretório ganha `cooldown.json`. Ao terminar, o comando também [avalia os alertas](#alertas): essa avaliação lê os snapshots de franquia dos quatro harnesses e grava em `alerts/`.
 
 **Códigos de saída:**
 
 | Código | Situação |
 |---|---|
 | 0 | nenhum provedor falhou (inclui `no_source`, consulta pulada pelo intervalo depois de sucesso e coleta já em andamento) |
-| 1 | algum provedor falhou, consulta pulada depois de uma falha, `health.json` corrompido (preservado) ou estado do METREO inacessível |
+| 1 | algum provedor falhou, consulta pulada depois de uma falha ou adiada pelo cooldown de um 429, `health.json` corrompido (preservado) ou estado do METREO inacessível |
 | 2 | erro de uso |
 | 129, 130, 143 | coleta interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` |
 
@@ -201,10 +207,10 @@ As três opções não se combinam. As linhas compactas mostram, por harness, o 
   "format_version": 1,
   "generated_at": "2026-12-22T12:00:00.000000Z",
   "harnesses": [
-    {"harness": "claude_code", "error": null, "snapshot": null, "sustainable_index": null, "coincidences": []}
+    {"harness": "claude_code", "error": null, "snapshot": null, "sustainable_index": null, "coincidences": [], "cooldown": null}
   ],
   "providers": [
-    {"provider": "anthropic", "error": null, "current_state": "unknown", "health": null}
+    {"provider": "anthropic", "error": null, "current_state": "unknown", "health": null, "cooldown": null}
   ]
 }
 ```
@@ -214,6 +220,7 @@ As três opções não se combinam. As linhas compactas mostram, por harness, o 
 - `sustainable_index` segue a ordem de `snapshot.metrics` e é `null` sem `snapshot`. Cada item traz `account`, `limit_group`, `window`, `unit` (`percent_per_hour` ou `percent_per_day`), `reference_rate`, `sustainable_rate`, `ideal_balance`, `margin`, `relative_index`, `condition` (`surplus`, `balanced` ou `contention`) e `unavailable_reason`, sem arredondar; o que não foi calculado é `null`.
 - `coincidences` é sempre uma lista, com `signal` (`collection_failure` ou `blocking`), `failure_reason`, `limit_group`, `window`, `at` e `incident_ids`.
 - `providers` tem sempre os quatro. `health` é o registro gravado, ou `null` sem registro ou com erro; `error` é `null`, `corrupt_state` ou `unreadable`. `current_state` aplica a validade de 15 minutos, e o `state` dentro de `health` é o gravado.
+- `cooldown`, o último campo de cada item de `harnesses` e de `providers`, é `{"reason": "http_429", "until": "<UTC>"}` enquanto a coleta está suspensa por um 429, ou `null` (também com o arquivo ausente, vencido, corrompido, ilegível ou de outro endpoint). Entre os harnesses, só `opencode_go` pode ter valor.
 
 ### Ritmo sustentável (ICS)
 
@@ -412,6 +419,11 @@ Se um `provider_health/<provedor>/health.json` estiver corrompido ou for de outr
 coleta daquele provedor falha sem consultar a rede. Mova o arquivo para fora do diretório e
 rode `metreo health collect` de novo; os outros provedores não são afetados.
 
+O `cooldown.json` e o `opencode_go/source.json` não exigem recuperação quando corrompidos: o
+primeiro é ignorado e o próximo 429 o substitui; sem um `source.json` válido, a leitura do
+OpenCode Go é descartada e o arquivo, regravado. Se algum deles não puder ser lido ou gravado
+(permissão, por exemplo), a coleta sai com 1: corrija a permissão ou mova o arquivo.
+
 Se um `snapshot.json` estiver corrompido, pare todos os coletores e aguarde o término de
 coletas em andamento antes de mover o arquivo danificado. A geração anterior não pode ser
 reconstituída pelo histórico. Depois disso, o harness pode iniciar um estado novo. Guarde
@@ -478,6 +490,7 @@ src/metreo/
 ├── storage/                 # Camada de persistência e coordenação local
 │   ├── alert_settings.py    # Limiar do alerta de ritmo
 │   ├── alerts.py            # Estado compartilhado do motor de alertas
+│   ├── cooldown.py          # Cooldown depois de um HTTP 429
 │   ├── dedup.py             # Deduplicação
 │   ├── files.py             # Diretório de estado, travas e escrita atômica
 │   ├── history.py           # Histórico
@@ -486,7 +499,8 @@ src/metreo/
 │   ├── provider_health.py   # Cache da saúde dos provedores
 │   ├── records.py           # Arquivos JSON versionados
 │   ├── secret_store.py      # Reexport do adaptador do Secret Service
-│   └── snapshots.py         # Leitura e gravação de snapshots
+│   ├── snapshots.py         # Leitura e gravação de snapshots
+│   └── source_identity.py   # Identidade (endpoint e chave) da leitura gravada
 ├── intelligence/            # Camada de inteligência operacional
 │   ├── alerts.py            # Motor de alertas
 │   ├── coincidence.py       # Coincidência entre sinais locais e incidentes

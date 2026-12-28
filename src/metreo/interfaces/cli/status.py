@@ -7,7 +7,9 @@ import json
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 
+from metreo.collectors import opencode_go
 from metreo.collectors.provider_status import SOURCES
 from metreo.core.bottleneck import has_renewed, most_restrictive
 from metreo.core.presentation import (
@@ -32,8 +34,9 @@ from metreo.core.staleness import DEFAULT_POLICIES
 from metreo.intelligence.coincidence import find_coincidences
 from metreo.intelligence.presentation import index_pieces, provider_entries
 from metreo.intelligence.sustainable_index import SustainableIndex, evaluate_sustainable_index
-from metreo.storage import files
+from metreo.storage import cooldown, files
 from metreo.storage.provider_health import HealthRead
+from metreo.storage.provider_health import directory as provider_directory
 from metreo.storage.provider_health import read_all as read_health
 from metreo.storage.snapshots import ReadError, SnapshotRead, read_all
 
@@ -41,6 +44,8 @@ FORMAT_VERSION = 1
 
 Reads = Mapping[Harness, SnapshotRead]
 Health = Mapping[Provider, HealthRead]
+# Fim do cooldown em curso de cada destino; quem não está em cooldown fica de fora.
+Cooldowns = Mapping[Harness | Provider, datetime]
 
 
 def _compact_text(read: SnapshotRead, now: datetime, countdown: bool) -> str:
@@ -166,7 +171,37 @@ def _index_document(index: SustainableIndex) -> dict:
     }
 
 
-def _harness_document(harness: Harness, read: SnapshotRead, health: Health, now: datetime) -> dict:
+def _cooldown_until(directory: Path, urls: tuple[str, ...], now: datetime) -> datetime | None:
+    try:
+        return cooldown.active_until(directory, urls, now)
+    except OSError:  # corrompido ou ilegível: sem cooldown a mostrar
+        return None
+
+
+def read_cooldowns(state: Path, now: datetime) -> Cooldowns:
+    """Os cooldowns em curso, sem rede nem trava."""
+    targets = {
+        Harness.OPENCODE_GO: (
+            state / Harness.OPENCODE_GO.value,
+            (opencode_go.ROUTES[0].url,),
+        )
+    }
+    for provider, source in SOURCES.items():
+        targets[provider] = (provider_directory(state, provider), source.urls)
+    found = {
+        target: _cooldown_until(directory, urls, now)
+        for target, (directory, urls) in targets.items()
+    }
+    return {target: until for target, until in found.items() if until is not None}
+
+
+def _cooldown_document(until: datetime | None) -> dict | None:
+    return None if until is None else {"reason": "http_429", "until": _utc_text(until)}
+
+
+def _harness_document(
+    harness: Harness, read: SnapshotRead, health: Health, now: datetime, until: datetime | None
+) -> dict:
     snapshot = read.snapshot
     coincidences = find_coincidences(snapshot, health[HARNESS_PROVIDER[harness]].health, now)
     return {
@@ -187,10 +222,13 @@ def _harness_document(harness: Harness, read: SnapshotRead, health: Health, now:
             }
             for item in coincidences
         ],
+        "cooldown": _cooldown_document(until),
     }
 
 
-def _provider_document(provider: Provider, read: HealthRead, now: datetime) -> dict:
+def _provider_document(
+    provider: Provider, read: HealthRead, now: datetime, until: datetime | None
+) -> dict:
     # O Google não tem fonte, e por isso não tem registro gravado.
     stored = None if provider is Provider.GOOGLE else read.health
     return {
@@ -198,19 +236,30 @@ def _provider_document(provider: Provider, read: HealthRead, now: datetime) -> d
         "error": None if read.error is None else read.error.value,
         "current_state": current_state(read.health, now).value,
         "health": None if stored is None else health_to_dict(stored),
+        "cooldown": _cooldown_document(until),
     }
 
 
-def render_json(reads: Reads, now: datetime, health: Health | None = None) -> str:
+def render_json(
+    reads: Reads,
+    now: datetime,
+    health: Health | None = None,
+    cooldowns: Cooldowns | None = None,
+) -> str:
     """Envelope versionado; mudança incompatível exige subir `FORMAT_VERSION`."""
     health = health or {provider: HealthRead() for provider in Provider}
+    cooldowns = cooldowns or {}
     document = {
         "format_version": FORMAT_VERSION,
         "generated_at": _utc_text(now),
         "harnesses": [
-            _harness_document(harness, read, health, now) for harness, read in reads.items()
+            _harness_document(harness, read, health, now, cooldowns.get(harness))
+            for harness, read in reads.items()
         ],
-        "providers": [_provider_document(provider, read, now) for provider, read in health.items()],
+        "providers": [
+            _provider_document(provider, read, now, cooldowns.get(provider))
+            for provider, read in health.items()
+        ],
     }
     return json.dumps(document, ensure_ascii=False, indent=2)
 
@@ -255,7 +304,8 @@ def status(fmt: str | None, now: datetime | None = None) -> int:
         state = files.state_dir()
         reads = read_all(state)
         health = read_health(state) if fmt in _WITH_HEALTH else {}
-        print(_RENDERERS[fmt](reads, now, health or None))
+        extra = {"cooldowns": read_cooldowns(state, now)} if fmt == "json" else {}
+        print(_RENDERERS[fmt](reads, now, health or None, **extra))
         failed = [_error_line(harness, read.error) for harness, read in reads.items() if read.error]
         failed += [
             _health_error_line(provider, read.error)
