@@ -18,6 +18,7 @@ EXPECTED_MODULES = (
     "metreo.interfaces.cli",
     "metreo.interfaces.tui",
     "metreo.interfaces.gnome",
+    "metreo.interfaces.notifications",
 )
 
 

@@ -124,6 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--deficit", metavar="PP", help="liga o alerta com este déficit do ICS, em pontos"
     )
     pace_options.add_argument("--off", action="store_true", help="desliga o alerta de ritmo")
+    notify = alerts_actions.add_parser(
+        "notify", help="mostra, liga ou desliga as notificações do desktop"
+    )
+    notify_options = notify.add_mutually_exclusive_group()
+    notify_options.add_argument("--on", action="store_true", help="liga as notificações")
+    notify_options.add_argument("--off", action="store_true", help="desliga as notificações")
     commands.add_parser("tui", help="painel interativo no terminal")
     commands.add_parser("indicator", help="indicador no painel do GNOME")
     return parser
@@ -145,9 +151,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.action is None:
             return alerts.show("json" if args.json else None)
         if not args.json:
+            if args.action == "notify":
+                return alerts.notify(args.on, args.off)
             return alerts.pace(args.deficit, args.off)
         try:
-            args.help_parser.error("--json não vale com pace")
+            args.help_parser.error(f"--json não vale com {args.action}")
         except SystemExit as exc:
             return int(exc.code)
 

@@ -19,6 +19,7 @@ Fundação do marco M1 em construção (Python 3.14 + `uv`, fronteira lógica en
   - [ADR 0005 — Estado do motor de alertas](docs/adr/0005-estado-do-motor-de-alertas.md) (status "proposto")
   - [ADR 0006 — Avaliação e configuração dos alertas](docs/adr/0006-avaliacao-e-configuracao-dos-alertas.md) (status "proposto")
   - [ADR 0007 — Indicador no painel do GNOME](docs/adr/0007-indicador-gnome.md) (status "proposto")
+  - [ADR 0008 — Notificações do desktop](docs/adr/0008-notificacoes-do-desktop.md) (status "proposto")
 
 ## Como executar os comandos
 
@@ -255,6 +256,8 @@ uv run metreo alerts --json              # um documento JSON
 uv run metreo alerts pace                # situação do alerta de ritmo
 uv run metreo alerts pace --deficit 10   # liga, com déficit do ICS a partir de 10 pp
 uv run metreo alerts pace --off          # desliga
+uv run metreo alerts notify              # situação das notificações
+uv run metreo alerts notify --off        # desliga (--on liga)
 ```
 
 **Quem avalia:** `codex collect`, `antigravity collect`, `opencode-go collect` e `health collect`, ao terminar com código 0 ou 1, inclusive quando a coleta falhou, foi pulada ou já havia outra em andamento. A TUI roda essas coletas e por isso também mantém os alertas em dia. A captura da statusline do Claude Code **não** avalia: se nada além do Claude Code rodar, os alertas dele só mudam quando alguém executar uma coleta (por exemplo, `metreo health collect`) ou abrir a TUI. O motor não informa quando foi a última avaliação: antes da primeira, aparece `nenhum alerta ativo`.
@@ -263,6 +266,31 @@ Uma falha da avaliação não muda o código de saída da coleta: cada domínio 
 
 **Ritmo:** desligado por padrão. O limiar é o déficit do ICS em pontos percentuais, maior que 1 e no máximo 100, com ponto decimal na linha de comando. Ele é gravado em `alerts/settings.json` e vale para as coletas seguintes; `--deficit` e `--off` já avaliam os alertas. Uma avaliação que já tinha lido o limiar antigo pode terminar logo depois; a coleta seguinte corrige.
 
+### Notificações do desktop
+
+No Ubuntu/GNOME, cada evento novo dos alertas vira uma notificação nativa. Precisa destes pacotes e de um serviço de notificações na sessão (o GNOME Shell já é um):
+
+```bash
+sudo apt install python3 python3-gi
+```
+
+**Quem dispara:** não há daemon. A entrega acontece ao fim de cada coleta que terminou com 0 ou 1 (inclusive as que a TUI roda) e depois de `alerts pace --deficit` ou `--off`. `metreo alerts`, `alerts pace` sem opção, `status`, a statusline, o processo da TUI e o indicador não notificam nem consomem eventos. Um evento do Claude Code só sai no próximo gatilho.
+
+**O que sai:** o tipo do evento no título e, no corpo, o harness, a janela e o horário (ou o provedor, a severidade e o horário). Sem conta, grupo de limite, título ou link do incidente, sem ação e sem link. Cada evento é notificado no máximo uma vez, mesmo com vários processos: ele é reivindicado antes do envio, então um envio que falhe ou seja interrompido não é repetido. Só saem eventos de até 1 h, os mais antigos primeiro e até 10 por gatilho.
+
+**Não Perturbe:** quem decide é o GNOME. As notificações têm urgência normal; com o Não Perturbe ligado, não há banner e elas ficam só na lista. O METREO não aparece como aplicativo nas configurações de notificação.
+
+**Desligar:** `metreo alerts notify --off`. A preferência fica em `alerts/notifications.json` e vale para as entregas iniciadas depois da gravação: uma que já estava em curso termina. Ao religar, os eventos ocorridos antes não são notificados.
+
+**Falhas:** não mudam o código de saída da coleta e saem no stderr:
+
+- `alertas: notificações indisponíveis neste ambiente` (SSH, cron, sem `python3-gi` ou sem serviço): nada é consumido, e um gatilho posterior ainda entrega o que tiver até 1 h. No cron, a linha pode se repetir e gerar e-mails;
+- `alertas: notificação não entregue`: o envio falhou ou passou de 5 s, e não é repetido;
+- `alertas: notificações suspensas (<código>)`: a deduplicação não pôde ser usada ([recuperação](#recuperação-de-estado-local));
+- `alertas: notificações não enviadas, preferência indisponível (<código>)`: veja a [recuperação](#recuperação-de-estado-local).
+
+A verificação do serviço tem prazo de 3 s e o envio, de 5 s: com evento pendente, o gatilho pode demorar até 8 s a mais, além da espera pela trava de deduplicação.
+
 **Não confirmado:** o alerta continua ativo, mas os dados atuais não permitem confirmá-lo. Quando o horário de renovação vence e a fonte passa a não informar outro, a franquia crítica volta a aparecer com a próxima leitura válida, e o alerta de ritmo que já estava ativo aparece como não confirmado até a próxima renovação confirmada ou `pace --off`.
 
 **Códigos de saída:**
@@ -270,9 +298,9 @@ Uma falha da avaliação não muda o código de saída da coleta: cada domínio 
 | Código | Situação |
 |---|---|
 | 0 | consulta feita, com ou sem alertas; `pace` concluído |
-| 1 | um domínio ou o limiar não pôde ser lido (o resto é exibido e o stderr explica), limiar não gravado ou erro interno |
+| 1 | um domínio ou o limiar não pôde ser lido (o resto é exibido e o stderr explica), limiar ou preferência não lidos ou não gravados, ou erro interno |
 | 2 | erro de uso ou limiar inválido |
-| 129, 130, 143 | avaliação interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` (em `alerts`, só `Ctrl+C` sai com 130) |
+| 129, 130, 143 | avaliação ou entrega interrompida por `SIGHUP`, `SIGINT` ou `SIGTERM` (em `alerts`, só `Ctrl+C` sai com 130) |
 
 **Formato do `--json`:**
 
@@ -414,6 +442,11 @@ outra versão ou tiver um valor fora da faixa, é preservado: `metreo alerts pac
 coletas avaliam os demais alertas sem limiar. Mova o arquivo para fora do diretório de estado
 e ligue o alerta de novo com `metreo alerts pace --deficit`.
 
+A preferência das notificações fica em `alerts/notifications.json`. Se ela estiver corrompida,
+for de outra versão ou não puder ser lida, é preservada: `metreo alerts notify` falha e nada é
+notificado. Mova o arquivo para fora do diretório de estado (ou corrija a permissão). Sem ele,
+as notificações ficam ligadas; para mantê-las desligadas, rode `metreo alerts notify --off`.
+
 ## Estrutura inicial
 
 ```text
@@ -449,6 +482,7 @@ src/metreo/
 │   ├── files.py             # Diretório de estado, travas e escrita atômica
 │   ├── history.py           # Histórico
 │   ├── history_key.py       # Chave do histórico
+│   ├── notification_settings.py # Preferência das notificações
 │   ├── provider_health.py   # Cache da saúde dos provedores
 │   ├── records.py           # Arquivos JSON versionados
 │   ├── secret_store.py      # Reexport do adaptador do Secret Service
@@ -456,13 +490,13 @@ src/metreo/
 ├── intelligence/            # Camada de inteligência operacional
 │   ├── alerts.py            # Motor de alertas
 │   ├── coincidence.py       # Coincidência entre sinais locais e incidentes
-│   ├── presentation.py      # Textos do ICS, da saúde e dos alertas comuns à CLI e à TUI
+│   ├── presentation.py      # Textos do ICS, da saúde, dos alertas e das notificações
 │   └── sustainable_index.py # Índice de Consumo Sustentável (ICS)
 └── interfaces/              # Agregador neutro de superfícies (headless)
     ├── cli/                 # Interface de linha de comando (`metreo`)
     │   ├── main.py          # Entrada e subcomandos
     │   ├── parser.py        # Ajuda e erros de uso em português
-    │   ├── alerts.py        # `alerts`, `alerts pace` e avaliação ao fim das coletas
+    │   ├── alerts.py        # `alerts`, `pace`, `notify` e avaliação ao fim das coletas
     │   ├── antigravity.py   # `antigravity collect`
     │   ├── claude.py        # `claude install` e `uninstall`
     │   ├── codex.py         # `codex collect`
@@ -475,6 +509,9 @@ src/metreo/
     │   ├── app.py           # App Textual: teclas, temporizadores e layout
     │   ├── cards.py         # Texto do cartão de cada harness
     │   └── collection.py    # Subprocessos de coleta e de consulta de saúde
+    ├── notifications/       # Notificações do desktop
+    │   ├── backend.py       # Auxiliar D-Bus, rodado pelo Python do sistema
+    │   └── delivery.py      # Que eventos notificar, deduplicação e prazos
     └── gnome/               # Indicador no painel do GNOME (`metreo indicator`)
         ├── __main__.py      # Entrada pelo Python do sistema, mensagens e códigos de saída
         ├── backend.py       # GTK 3, AyatanaAppIndicator3 e D-Bus
