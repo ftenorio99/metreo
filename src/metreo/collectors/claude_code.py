@@ -297,7 +297,8 @@ def build_result(
         return result(CollectorStatus.WAITING)
     usage = state.usage
     # A falha só da statusline não conta enquanto a última consulta boa é recente.
-    if state.failure is not None and not (usage and _is_recent(usage.succeeded_at, now)):
+    consulted_at = usage.succeeded_at if usage and _is_recent(usage.succeeded_at, now) else None
+    if state.failure is not None and consulted_at is None:
         findings = state.drift_findings if state.failure is FailureReason.SCHEMA_DRIFT else ()
         return result(CollectorStatus.FAILED, failure_reason=state.failure, drift_findings=findings)
     # A falha da consulta só muda o estado quando não resta leitura recente.
@@ -308,6 +309,15 @@ def build_result(
             return result(CollectorStatus.FAILED, failure_reason=usage.failure)
 
     windows = {name: state.windows[name] for name in WINDOWS if name in state.windows}
+    if consulted_at is not None:
+        # Vale também para um percentual inválido da statusline, se a janela tem leitura da
+        # consulta ou mais nova que ela.
+        windows = {
+            name: replace(window, invalid=False)
+            if window.captured_at is not None and window.captured_at >= consulted_at
+            else window
+            for name, window in windows.items()
+        }
     if not any(w.used_percentage is not None or w.invalid for w in windows.values()):
         return result(CollectorStatus.WAITING)
     if all(w.invalid for w in windows.values()):

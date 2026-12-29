@@ -94,7 +94,7 @@ def test_missing_or_null_window_keeps_the_stored_one(sandbox, fake, missing) -> 
     assert remaining(sandbox) == {"5h": 60.0, "7d": 90.0}
 
 
-def test_recorded_response_is_read() -> None:
+def test_response_with_the_known_envelope_is_read() -> None:
     fixture = Path(__file__).parent / "fixtures" / "claude_usage.json"
     read = parse_usage(json.loads(fixture.read_text(encoding="utf-8")), NOW)
     assert {name: w.used_percentage for name, w in read.windows.items()} == {
@@ -410,6 +410,45 @@ def test_statusline_failure_waits_while_the_last_good_query_is_recent() -> None:
     state = apply_capture(state, b"nada", "/config", NOW, NOW + timedelta(seconds=10))
     assert status_after(state, 180) == (CollectorStatus.OK, None)
     assert status_after(state, 181) == (CollectorStatus.FAILED, FailureReason.INVALID_RESPONSE)
+
+
+@pytest.mark.parametrize("names", [["five_hour"], ["five_hour", "seven_day"]])
+def test_invalid_statusline_percentage_waits_while_the_last_good_query_is_recent(names) -> None:
+    """CA16: o percentual fora da faixa não passa por `failure`."""
+    both = {"five_hour": WindowUsage(30, None), "seven_day": WindowUsage(10, None)}
+    state = apply_usage(CaptureState("/config"), NOW, UsageRead(both, NOW))
+    for seconds, used in ((5, 20), (10, 150)):
+        limits = {name: {"used_percentage": used} for name in names}
+        raw = {
+            "session_id": "s",
+            "cost": {"total_api_duration_ms": seconds},
+            "rate_limits": limits,
+        }
+        moment = NOW + timedelta(seconds=seconds)
+        # A primeira execução da sessão só é lembrada; a segunda traz a leitura nova.
+        state = apply_capture(state, json.dumps(raw).encode(), "/config", moment, moment)
+    assert all(state.windows[name].invalid for name in names)
+
+    recent = build_result(state, True, NOW + timedelta(seconds=180), 0)
+    assert recent.status is CollectorStatus.OK
+    assert [metric.remaining_percent for metric in recent.metrics] == [70, 90]
+    # Sem consulta boa recente, o percentual inválido volta a contar.
+    late = build_result(state, True, NOW + timedelta(seconds=181), 0)
+    if len(names) == 2:
+        assert (late.status, late.failure_reason) == (
+            CollectorStatus.FAILED,
+            FailureReason.INVALID_RESPONSE,
+        )
+    else:
+        assert [metric.remaining_percent for metric in late.metrics] == [None, 90]
+
+
+def test_invalid_percentage_of_a_window_the_query_did_not_bring_still_counts() -> None:
+    old = NOW - timedelta(seconds=60)
+    windows = {"seven_day": claude_code.WindowState(10.0, None, old, invalid=True)}
+    state = queried(CaptureState("/config", windows), 30, 0)
+    result = build_result(state, True, NOW, 0)
+    assert [metric.remaining_percent for metric in result.metrics] == [70, None]
 
 
 def test_failure_keeps_the_last_value_and_becomes_failed_without_a_recent_one(
