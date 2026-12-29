@@ -138,12 +138,14 @@ Funciona com ou sem o `install`. O METREO abre o `claude` (procurado no `PATH`, 
 O METREO consulta a franquia do Codex pelo próprio `codex app-server --stdio`, sem depender do `fnm` nem de uma versão fixa do Node. Contrato completo na [SPEC-6](specs/SPEC-6.md).
 
 ```bash
-metreo codex collect                                # acha o codex pelo PATH
-metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: fnm, nvm)
+metreo codex collect                                # acha o codex pelo PATH ou no alias default do fnm
+metreo codex collect --codex "$(command -v codex)"  # caminho explícito (ex.: nvm)
 metreo codex collect --force                        # ignora o intervalo mínimo
 ```
 
-Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha, ou de o Codex não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de corrigir o `--codex`. Num ambiente sem o `node` do `fnm` ou do `nvm` no `PATH` (cron, serviço), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
+Sem `--codex` e sem `codex` no `PATH` (painel aberto pelo menu do ícone ou por um atalho), o METREO usa o do alias `default` do `fnm`, em `aliases/default/bin` dentro de `FNM_DIR`; sem essa variável, dentro de `$XDG_DATA_HOME/fnm` (ou `~/.local/share/fnm`), se o diretório existir, senão de `~/.fnm`. O `fnm` não é executado, e a pasta do `codex` vai na frente do `PATH` dele, para o `node` instalado junto ser achado. Um `FNM_DIR` definido só na configuração do shell não chega a esses casos, e outras versões do Node, o `nvm` e o `volta` não são procurados.
+
+Cada execução faz no máximo uma consulta. Sem `--force`, ela é pulada até 30 s depois da tentativa anterior (120 s depois de uma falha). O pulo depois de uma falha, ou de o Codex não ter sido encontrado, sai com 1 e avisa no stderr; use `--force` para tentar de novo, por exemplo depois de corrigir o `--codex`. Num ambiente sem o `node` no `PATH` (cron, serviço) e sem a reserva do `fnm` descrita acima (com `nvm`, por exemplo), use `--codex`: o diretório dele vai na frente do `PATH` do Codex, para o `node` instalado junto ser achado.
 
 **O que é gravado:** só `$XDG_STATE_HOME/metreo/codex_cli/snapshot.json` (sem a variável, `~/.local/state/metreo/codex_cli/`), com as séries de franquia e um pseudônimo da conta: `acct-` seguido de 16 dígitos do SHA-256 do `accountId`. O `accountId` em si nunca é gravado. Uma falha preserva a última leitura válida, marcada como indisponível. O METREO não gerencia contas. A coleta também [avalia os alertas](#alertas), que ficam em `alerts/`.
 
@@ -471,7 +473,7 @@ A tecla `c` mostra a situação do [alerta de ritmo](#alertas) e a da [chave do 
 
 **Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `claude collect`, `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. A leitura do Claude Code vem da consulta e da statusline. Ao abrir, a cada 180 s e a cada `r`, o painel roda também `health collect`, sem `--force` (mínimo de 120 s entre consultas a um provedor). A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
 
-Abra o painel num shell em que `codex` e `agy` estejam no `PATH` (com `fnm` ou `nvm`, o do seu shell interativo). Sem isso, a coleta marca o harness como ausente, mesmo que uma leitura anterior tenha sido feita com `--codex` ou `--agy`; o valor é preservado, mas aparece como indisponível.
+Abra o painel num shell em que `codex` e `agy` estejam no `PATH` (com `nvm`, o do seu shell interativo). O `codex` do alias `default` do `fnm` [também é achado sem isso](#coleta-do-codex-cli). Fora esse caso, a coleta marca o harness como ausente, mesmo que uma leitura anterior tenha sido feita com `--codex` ou `--agy`; o valor é preservado, mas aparece como indisponível.
 
 Acima dos cartões, um bloco mostra até 5 [alertas](#alertas) ativos, cada um com símbolo e texto, e os erros de leitura. O painel lê os alertas ao abrir, ao fim de cada coleta ou consulta de saúde e a cada 60 s, sem travar a interface.
 

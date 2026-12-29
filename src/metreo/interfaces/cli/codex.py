@@ -176,12 +176,15 @@ def _consult(
         else "codex: executável não encontrado no PATH; indique-o com --codex"
     )
     executable = explicit or codex_app_server.find_on_path(os.environ.get("PATH"))
+    # Fora do `PATH` (`--codex` ou reserva do `fnm`), o diretório dele vai na frente.
+    executable_dir = os.path.dirname(explicit) if explicit is not None else None
     if executable is None:
-        return failure(CollectorStatus.ABSENT), absent_message
+        executable = codex_app_server.find_in_fnm(os.environ)
+        if executable is None:
+            return failure(CollectorStatus.ABSENT), absent_message
+        executable_dir = os.path.dirname(executable)
 
-    env = codex_app_server.child_env(
-        os.environ, os.path.dirname(explicit) if explicit is not None else None
-    )
+    env = codex_app_server.child_env(os.environ, executable_dir)
     signals.deferred = True
     failed: tuple[CollectionResult, str] | None = None
     try:

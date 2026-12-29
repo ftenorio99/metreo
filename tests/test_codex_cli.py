@@ -287,6 +287,51 @@ def test_ca15_codex_is_found_only_on_path(env):
     assert env.snapshot()["status"] == "absent"
 
 
+def fnm_install(env, body: str) -> Fake:
+    """`codex` no alias `default` do `fnm` em `~/.fnm`, como um link para a versão do Node."""
+    base = env.home / ".fnm"
+    installation = base / "node-versions" / "v24" / "installation"
+    fake = Fake(installation / "bin", body)
+    env.created.append(fake)
+    (base / "aliases").mkdir()
+    (base / "aliases" / "default").symlink_to(installation)
+    return fake
+
+
+def test_codex_from_fnm_is_used_when_path_has_none(env):
+    fake = fnm_install(env, "record('argv', sys.argv)\n" + standard())
+    env.monkeypatch.setenv("PATH", env.empty_path)
+    code, out, err = env.run("--force")
+    assert (code, out, err) == (0, "", "")
+    assert env.snapshot()["status"] == "ok"
+    ((executed, *_),) = fake.records("argv")
+    assert executed == str(env.home / ".fnm/aliases/default/bin/codex")
+
+
+def test_codex_from_fnm_finds_the_node_next_to_it(env):
+    fake = fnm_install(env, standard())
+    # O `node` falso é o Python: o `codex` só roda se o `env` o achar no `PATH` do filho.
+    (fake.path.parent / "node").symlink_to(sys.executable)
+    script = fake.path.read_text(encoding="utf-8").split("\n", 1)[1]
+    fake.path.write_text("#!/usr/bin/env node\n" + script, encoding="utf-8")
+    env.monkeypatch.setenv("PATH", env.empty_path)
+    code, _, err = env.run("--force")
+    assert (code, err) == (0, "")
+    assert env.snapshot()["status"] == "ok"
+
+
+def test_path_and_explicit_codex_have_priority_over_fnm(env):
+    in_fnm = fnm_install(env, standard())
+    on_path = env.fake(standard())
+    assert env.run("--force")[0] == 0
+    assert (len(on_path.records("pid")), in_fnm.records("pid")) == (1, [])
+
+    explicit = env.fake(standard(), on_path=False)
+    assert env.run("--force", "--codex", str(explicit.path))[0] == 0
+    assert (len(explicit.records("pid")), len(on_path.records("pid"))) == (1, 1)
+    assert in_fnm.records("pid") == []
+
+
 def test_ca15_relative_codex_is_made_absolute(env):
     fake = env.fake(standard(), on_path=False)
     env.monkeypatch.setenv("PATH", env.empty_path)
