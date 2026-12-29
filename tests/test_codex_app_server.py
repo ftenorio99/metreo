@@ -485,3 +485,62 @@ def test_ca15_find_on_path(fakes, tmp_path, monkeypatch):
     monkeypatch.chdir(fake.path.parent.parent)
     relative = fake.path.parent.name
     assert cas.find_on_path(relative) == str(fake.path)
+
+
+# Reserva do `fnm` (#89) -------------------------------------------------------------------
+
+
+def fnm_codex(base) -> Fake:
+    """Instalação como a do `fnm`: o alias `default` é um link para a versão do Node."""
+    installation = base / "node-versions" / "v24" / "installation"
+    fake = Fake(installation / "bin", standard())
+    (base / "aliases").mkdir()
+    (base / "aliases" / "default").symlink_to(installation)
+    return fake
+
+
+def through_alias(base) -> str:
+    return str(base / "aliases" / "default" / "bin" / "codex")
+
+
+@pytest.mark.parametrize(
+    ("relative", "variables"),
+    [
+        ("meu-fnm", {"FNM_DIR": "meu-fnm"}),
+        ("home/.fnm", {}),
+        ("home/.local/share/fnm", {}),
+        ("dados/fnm", {"XDG_DATA_HOME": "dados"}),
+    ],
+)
+def test_fnm_default_alias_is_found_without_resolving_links(tmp_path, relative, variables):
+    base = tmp_path / relative
+    base.mkdir(parents=True)
+    fnm_codex(base)
+    environ = {name: str(tmp_path / value) for name, value in variables.items()}
+    environ["HOME"] = str(tmp_path / "home")
+    assert cas.find_in_fnm(environ) == through_alias(base)
+
+
+def test_fnm_data_dir_wins_over_legacy_dir_and_fnm_dir_wins_over_both(tmp_path):
+    home = tmp_path / "home"
+    modern, legacy, custom = home / ".local/share/fnm", home / ".fnm", tmp_path / "meu"
+    for base in (modern, legacy, custom):
+        base.mkdir(parents=True)
+        fnm_codex(base)
+    assert cas.find_in_fnm({"HOME": str(home)}) == through_alias(modern)
+    environ = {"HOME": str(home), "FNM_DIR": str(custom)}
+    assert cas.find_in_fnm(environ) == through_alias(custom)
+
+
+@pytest.mark.parametrize("kind", ["sem-fnm", "sem-alias", "link-quebrado", "sem-permissao"])
+def test_fnm_without_an_executable_codex_in_the_default_alias(tmp_path, kind):
+    base = tmp_path / ".fnm"
+    if kind == "sem-alias":
+        Fake(base / "node-versions" / "v24" / "installation" / "bin", standard())
+    elif kind == "link-quebrado":
+        (base / "aliases").mkdir(parents=True)
+        (base / "aliases" / "default").symlink_to(tmp_path / "removida")
+    elif kind == "sem-permissao":
+        base.mkdir()
+        fnm_codex(base).path.chmod(0o644)
+    assert cas.find_in_fnm({"HOME": str(tmp_path)}) is None

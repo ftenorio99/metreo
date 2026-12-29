@@ -128,12 +128,42 @@ def find_on_path(path_env: str | None) -> str | None:
     return None if found is None else os.path.abspath(found)
 
 
-def child_env(environ: Mapping[str, str], explicit_dir: str | None) -> dict[str, str]:
-    """Só as variáveis da lista; o diretório de `--codex` vai na frente do `PATH`."""
+def find_in_fnm(environ: Mapping[str, str]) -> str | None:
+    """Reserva para quando o `PATH` não tem o `codex`: o Node do alias `default` do `fnm`.
+
+    Não executa o `fnm` nem resolve links: o caminho pelo alias não depende do terminal.
+    """
+    base = environ.get("FNM_DIR") or _default_fnm_dir(environ)
+    if base is None:
+        return None
+    directory = os.path.abspath(os.path.join(base, "aliases", "default", "bin"))
+    # Um diretório com ':' não pode ir na frente do `PATH` do Codex.
+    return None if ":" in directory else find_on_path(directory)
+
+
+def _default_fnm_dir(environ: Mapping[str, str]) -> str | None:
+    """A mesma escolha do `fnm` no Linux: o diretório de dados, se existir; senão `~/.fnm`."""
+    home = environ.get("HOME")
+    data_home = environ.get("XDG_DATA_HOME", "")
+    if not os.path.isabs(data_home):
+        if not home:
+            return None
+        data_home = os.path.join(home, ".local", "share")
+    modern = os.path.join(data_home, "fnm")
+    if os.path.isdir(modern) or not home:
+        return modern
+    return os.path.join(home, ".fnm")
+
+
+def child_env(environ: Mapping[str, str], executable_dir: str | None) -> dict[str, str]:
+    """Só as variáveis da lista; `executable_dir` vai na frente do `PATH`.
+
+    É o diretório do `codex` indicado por `--codex` ou achado no `fnm`, onde está o `node`.
+    """
     env = {name: environ[name] for name in _ENV_NAMES if name in environ}
-    if explicit_dir is not None:
+    if executable_dir is not None:
         current = env.get("PATH")
-        env["PATH"] = f"{explicit_dir}{os.pathsep}{current}" if current else explicit_dir
+        env["PATH"] = f"{executable_dir}{os.pathsep}{current}" if current else executable_dir
     return env
 
 

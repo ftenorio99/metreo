@@ -44,6 +44,13 @@ def fake_vault(fake_vault_dir, monkeypatch) -> Path:
     return fake_vault_dir
 
 
+@pytest.fixture(autouse=True)
+def isolated_fnm(monkeypatch) -> None:
+    """A reserva do `fnm` nunca alcança o `codex` da máquina por estas variáveis (#89)."""
+    monkeypatch.delenv("FNM_DIR", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+
+
 class FakeNotifications:
     """No lugar do auxiliar: registra as chamadas; `failing` diz quais ações falham."""
 
