@@ -6,6 +6,7 @@ import os
 import socket
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -604,6 +605,40 @@ def test_summary_shows_the_index_below_each_window(window, line) -> None:
     lines = codex_block(window)
     assert lines[-2].startswith(f"  {window.identity.window}: ")
     assert lines[-1] == f"    {line}"
+
+
+def rolling() -> QuotaMetric:
+    window = metric()
+    identity = replace(
+        window.identity, window="rolling", window_kind=WindowKind.ROLLING, window_duration=None
+    )
+    return replace(window, identity=identity)
+
+
+@pytest.mark.parametrize(
+    ("window", "reason"),
+    [
+        (rolling(), "janela móvel ou desconhecida"),
+        (metric(window="monthly"), "duração da janela desconhecida"),
+        (metric(availability=Availability.UNAVAILABLE), "sem leitura válida"),
+        (metric(resets_in=None), "renovação desconhecida"),
+        (metric(resets_in=timedelta(minutes=-1)), "renovação já passou"),
+        (metric(age=timedelta(seconds=181)), "leitura antiga"),
+        (metric(resets_in=timedelta(hours=6)), "renovação além da duração"),
+    ],
+)
+def test_summary_index_without_calculation_shows_only_the_reason(window, reason) -> None:
+    """Issue #15, CA3: sem taxa, saldo ideal nem condição."""
+    summary = "\n".join(codex_block(window))
+    assert f"ICS indisponível; {reason}" in summary
+    assert not any(word in summary for word in ("%/", "saldo ideal", "folga", "contenção"))
+
+
+def test_summary_of_a_blocked_window_still_shows_the_index() -> None:
+    """Issue #15, CA5."""
+    lines = codex_block(metric(blocking=Blocking.BLOCKED))
+    assert "bloqueado" in lines[-2]
+    assert lines[-1].startswith("    ICS 18,9 %/h")
 
 
 def test_json_carries_index_coincidences_and_providers() -> None:
