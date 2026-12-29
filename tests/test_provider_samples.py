@@ -30,10 +30,176 @@ KEY = "sk-chave-4b8e1d20"
 CONSULTABLE = provider_samples.CONSULTABLE_SOURCES
 
 
+# Corpos já sanitizados, fixos aqui: os testes contam com esta forma exata, e a de
+# `tests/fixtures/` muda quando uma captura real substitui a fixture sintética.
+BODIES = {
+    "claude_code": [
+        {
+            "session_id": "sessao-sintetica",
+            "cost": {"total_api_duration_ms": 1000},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 37, "resets_at": 1796133600},
+                "seven_day": {"used_percentage": 12.5, "resets_at": 1796385600},
+            },
+        }
+    ],
+    "codex_cli": [
+        {
+            "rateLimits": {
+                "limitId": "codex",
+                "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1796133600},
+                "secondary": {
+                    "usedPercent": 10,
+                    "windowDurationMins": 10080,
+                    "resetsAt": 1796385600,
+                },
+            },
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "limitId": "codex",
+                    "primary": {
+                        "usedPercent": 25,
+                        "windowDurationMins": 300,
+                        "resetsAt": 1796133600,
+                    },
+                    "secondary": {
+                        "usedPercent": 10,
+                        "windowDurationMins": 10080,
+                        "resetsAt": 1796385600,
+                    },
+                }
+            },
+            "ordinaryUsageAllowed": True,
+            "accountId": "conta-sintetica",
+        }
+    ],
+    "antigravity": [
+        {
+            "status": "SUCCESS",
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Grupo 1",
+                            "buckets": [
+                                {
+                                    "id": "gemini-1",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.8,
+                                    "reset_time": "2026-12-04T12:00:00.000Z",
+                                },
+                                {
+                                    "id": "gemini-2",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.45,
+                                    "reset_time": "2026-12-01T14:00:00.000Z",
+                                },
+                            ],
+                        },
+                        {
+                            "name": "Grupo 2",
+                            "buckets": [
+                                {
+                                    "id": "3p-1",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.8,
+                                    "reset_time": "2026-12-04T12:00:00.000Z",
+                                },
+                                {
+                                    "id": "3p-2",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.45,
+                                    "reset_time": "2026-12-01T14:00:00.000Z",
+                                },
+                            ],
+                        },
+                    ]
+                }
+            },
+        }
+    ],
+    "opencode_go": [
+        {
+            "usage": {
+                "rolling": {"percent": 40, "resetsAt": "2026-12-01T14:00:00.000Z"},
+                "weekly": {"percent": 25, "resetsAt": "2026-12-04T12:00:00.000Z"},
+                "monthly": {"percent": 10, "resetsAt": "2026-12-21T12:00:00.000Z"},
+            }
+        }
+    ],
+    "status_anthropic": [
+        {
+            "components": [
+                {"id": "yyzkbfz2thpt", "status": "operational"},
+                {"id": "k8w3r06qmzrp", "status": "operational"},
+            ]
+        },
+        {
+            "incidents": [
+                {
+                    "id": "incidente-1",
+                    "name": "Incidente 1",
+                    "status": "resolved",
+                    "impact": "minor",
+                    "created_at": "2026-12-01T07:00:00.000Z",
+                    "updated_at": "2026-12-01T08:00:00.000Z",
+                    "started_at": "2026-12-01T07:00:00.000Z",
+                    "resolved_at": "2026-12-01T08:00:00.000Z",
+                    "components": [{"id": "yyzkbfz2thpt"}, {"id": "outro-componente"}],
+                }
+            ]
+        },
+    ],
+    "status_openai": [
+        {
+            "components": [
+                {"id": "01KMKFAMWKNQ84Z1766MV08ZDE", "status": "operational"},
+                {"id": "01KMP3KP5MGE23B80K1EK4S8PV", "status": "operational"},
+            ]
+        },
+        {
+            "incidents": [
+                {
+                    "id": "incidente-1",
+                    "name": "Incidente 1",
+                    "status": "resolved",
+                    "impact": "minor",
+                    "created_at": "2026-12-01T07:00:00.000Z",
+                    "updated_at": "2026-12-01T08:00:00.000Z",
+                    "started_at": "2026-12-01T07:00:00.000Z",
+                    "resolved_at": "2026-12-01T08:00:00.000Z",
+                    "components": [
+                        {"id": "01KMKFAMWKNQ84Z1766MV08ZDE"},
+                        {"id": "outro-componente"},
+                    ],
+                }
+            ]
+        },
+    ],
+    "status_opencode": [
+        {
+            "updatedAt": 1796126400000,
+            "stale": False,
+            "components": [
+                {"service": "go", "status": "operational"},
+                {"service": "inference", "status": "operational"},
+            ],
+            "incidents": [
+                {
+                    "id": "incidente-1",
+                    "service": "go",
+                    "status": "degraded",
+                    "startedAt": 1796108400000,
+                    "resolvedAt": 1796112000000,
+                }
+            ],
+        }
+    ],
+}
+
+
 def _bodies(name: str) -> list:
-    # Do caminho do repositório: os testes de `capture` trocam o `FIXTURES` do utilitário.
-    path = ROOT / "tests" / "fixtures" / f"{name}.json"
-    return json.loads(path.read_text(encoding="utf-8"))["bodies"]
+    return copy.deepcopy(BODIES[name])
 
 
 def _agy_body(**changes) -> dict:
@@ -65,10 +231,12 @@ class Fakes:
         path = self.bin / "agy"
         output = json.dumps(_agy_body()) if output is None else output
         log = str(self.root / "agy.log")
+        entries = str(self.root / "agy-entries.log")
         path.write_text(
             f"#!{sys.executable} -I\n"
             "import os, sys\n"
             f"open({log!r}, 'a').write(os.getcwd() + '\\n')\n"
+            f"open({entries!r}, 'a').write(repr(os.listdir()) + '\\n')\n"
             f"sys.stdout.write({output!r})\n"
             f"sys.stderr.write({SENTINEL!r})\n"
             f"sys.exit({code})\n"
@@ -384,6 +552,7 @@ def test_capture_claude_code_from_a_terminal_explains_usage(destination, monkeyp
 
     assert (code, out) == (2, "")
     assert "entrada padrão" in err
+    assert "statusLine.command" in err and "<" not in err  # sem corpo bruto em arquivo
 
 
 def _colliding_limits() -> dict:
@@ -565,6 +734,7 @@ def test_state_and_temporary_directory_are_left_alone(
         assert Path(directory).parent == fakes.temporary
         assert not Path(directory).exists()
     assert codex.records("entries") == [[], []]
+    assert (fakes.root / "agy-entries.log").read_text().splitlines() == ["[]", "[]"]
     assert list(fakes.temporary.iterdir()) == []
 
 

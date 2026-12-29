@@ -659,14 +659,15 @@ git diff tests/fixtures/                                            # revise ant
 make test
 ```
 
-A do Claude Code não é consultada: o utilitário lê da entrada padrão o JSON que o Claude Code entrega à `statusLine` (até 1 MiB). Para obtê-lo, aponte por um momento o `statusLine.command` para `cat > /tmp/statusline.json`, envie duas mensagens, restaure o comando, rode o comando abaixo e apague o arquivo, que é o corpo bruto:
+A do Claude Code não é consultada: o utilitário lê da entrada padrão o JSON que o Claude Code entrega à `statusLine` (até 1 MiB). Aponte por um momento o `statusLine.command` do Claude Code para o próprio utilitário, com o caminho do seu clone, para que o corpo bruto não passe por nenhum arquivo:
 
 ```bash
-uv run python tests/provider_samples.py capture claude_code --write < /tmp/statusline.json
-rm /tmp/statusline.json
+cd /caminho/do/metreo && uv run python tests/provider_samples.py capture claude_code --write
 ```
 
-A sanitização mantém só uma lista fechada de campos e troca identificadores e textos livres por valores fixos. Mesmo assim, revise o `git diff`: o que entra no commit fica no histórico. Não salve o corpo bruto de uma resposta no repositório nem o cole numa issue.
+Envie mensagens até a linha de status mostrar `tests/fixtures/claude_code.json` e restaure o comando anterior. Enquanto a leitura não trouxer os limites, nada é gravado.
+
+A sanitização mantém só uma lista fechada de campos e troca identificadores e textos livres por valores fixos. Mesmo assim, revise o `git diff`: o que entra no commit fica no histórico. Não salve o corpo bruto de uma resposta em nenhum arquivo nem o cole numa issue.
 
 **Diagnóstico e testes live**
 
@@ -684,6 +685,7 @@ make test-live  # a suíte live (METREO_LIVE_TESTS=1), com os motivos dos pulos
 | `ausente` | instale o executável ou ponha-o no `PATH`; no OpenCode Go, configure a chave (`metreo opencode-go key set`) |
 | `falhou (schema_drift)` | o formato mudou: abra uma issue com as linhas de drift (caminho, categoria e tipos), sem o corpo; a captura só volta a funcionar depois de o coletor ser corrigido |
 | linha de drift `unknown_fields` | o provedor acrescentou um campo que o METREO ignora; não é falha |
-| `falhou (auth_error)` | refaça o login no harness ou confira a chave e o cofre |
+| `falhou (auth_error)` | confira a chave do OpenCode Go e o cofre |
 | `falhou (http_error)` | o provedor respondeu com erro; depois de um 429, espere 5 minutos, porque estes comandos não respeitam nem gravam o cooldown |
-| outro `falhou` (`timeout`, `network_error`, `process_error`, `invalid_response`) | confira a rede e o harness e rode de novo |
+| `falhou (process_error)` | o `codex` ou o `agy` respondeu com erro ou não terminou bem: confira o login no harness e rode de novo |
+| outro `falhou` (`timeout`, `network_error`, `invalid_response`) | confira a rede e o harness e rode de novo |

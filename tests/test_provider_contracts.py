@@ -229,8 +229,9 @@ def test_fixture_is_sanitized(name):
     ("name", "index"), [("status_anthropic", 1), ("status_openai", 1), ("status_opencode", 0)]
 )
 def test_incident_id_with_private_data_is_detected(name, index):
-    bodies = copy.deepcopy(provider_samples.load_fixture(name)["bodies"])
+    fixture = provider_samples.load_fixture(name)
+    bodies, incident, key = _require_target(fixture, index, "incidents.[].id")
 
     for private in (*_PRIVATE, "nome-de-alguem"):
-        bodies[index]["incidents"][0]["id"] = private
+        incident[key] = private
         assert provider_samples.sanitize(name, bodies) != bodies

@@ -513,8 +513,8 @@ def _capture(name: str, write: bool) -> int:
     if name == "claude_code":
         if sys.stdin.isatty():
             _say(
-                "uso: passe o JSON da statusline do Claude Code pela entrada padrão, por "
-                "exemplo: provider_samples.py capture claude_code < statusline.json"
+                "uso: este comando lê da entrada padrão o JSON da statusline; aponte o "
+                "statusLine.command do Claude Code para ele por um momento (veja o README)"
             )
             return 2
         report = _query_statusline()
