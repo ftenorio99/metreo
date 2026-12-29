@@ -217,6 +217,33 @@ def test_only_initialize_and_get_usage_with_the_exact_arguments(sandbox, fake) -
     assert start["cwd"] == str(sandbox.state / "claude_code")
 
 
+# A lista da spec, por extenso: comparar com a constante do código não provaria nada.
+ALLOWED_ENV = (
+    *("PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TZ"),
+    *("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"),
+    *("DBUS_SESSION_BUS_ADDRESS", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"),
+    *("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"),
+    *("http_proxy", "https_proxy", "no_proxy", "all_proxy"),
+)
+
+
+def test_child_environment_is_exactly_the_allowed_one(tmp_path) -> None:
+    allowed = {name: f"valor-{name}" for name in ALLOWED_ENV} | {"HOME": str(tmp_path)}
+    others = (
+        *("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"),
+        *("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "METREO_OPENCODE_GO_API_KEY"),
+        *("AWS_PROFILE", "NODE_OPTIONS", "LD_PRELOAD", "PYTHONPATH", "XDG_STATE_HOME"),
+    )
+    environ = allowed | dict.fromkeys(others, "fora") | {"DISABLE_AUTOUPDATER": "0"}
+    profile = os.path.realpath(tmp_path / ".claude")
+    assert child_env(environ, profile) == allowed | {"DISABLE_AUTOUPDATER": "1"}
+    # Uma variável ausente não é criada.
+    assert child_env({"HOME": str(tmp_path)}, profile) == {
+        "HOME": str(tmp_path),
+        "DISABLE_AUTOUPDATER": "1",
+    }
+
+
 def test_secrets_never_reach_the_claude_process(sandbox, fake, monkeypatch) -> None:
     forbidden = (
         "ANTHROPIC_API_KEY",
@@ -231,10 +258,7 @@ def test_secrets_never_reach_the_claude_process(sandbox, fake, monkeypatch) -> N
     env = fake.records("start")[0]["env"]
     assert not set(forbidden) & set(env)
     # O Python do falso pode criar `LC_CTYPE` ao iniciar.
-    assert set(env) - {"LC_CTYPE"} <= set(claude_usage._ENV_NAMES) | {
-        "DISABLE_AUTOUPDATER",
-        "CLAUDE_CONFIG_DIR",
-    }
+    assert set(env) - {"LC_CTYPE"} <= {*ALLOWED_ENV, "DISABLE_AUTOUPDATER", "CLAUDE_CONFIG_DIR"}
     assert env["DISABLE_AUTOUPDATER"] == "1"
     assert env["https_proxy"] == "http://proxy.invalid"
 
@@ -254,22 +278,53 @@ def test_config_dir_variable_follows_the_profile(tmp_path) -> None:
 # CA13
 
 
+_opened: list[str] | None = None
+
+
+def _record_open(event: str, args: tuple) -> None:
+    if event == "open" and _opened is not None:
+        _opened.append(os.fsdecode(args[0]) if isinstance(args[0], (str, bytes)) else "")
+
+
+@pytest.fixture
+def opened(monkeypatch) -> list[str]:
+    """Caminhos que este processo tenta abrir, mesmo que o erro seja engolido."""
+    found: list[str] = []
+    # Um gancho de auditoria não pode ser removido: fora do teste, ele não faz nada.
+    if not getattr(_record_open, "installed", False):
+        sys.addaudithook(_record_open)
+        _record_open.installed = True
+    monkeypatch.setattr(sys.modules[__name__], "_opened", found)
+    return found
+
+
 @pytest.mark.parametrize(
-    "body",
+    ("body", "reason"),
     [
-        answering(usage(extra="SENTINELA-resposta")),
-        "print('SENTINELA-texto', file=sys.stderr)\nprint('SENTINELA-saida')",
-        "recv()\nsend({'type': 'control_response', 'response': {'subtype': 'error',\n"
-        "      'request_id': 'metreo-initialize', 'error': 'SENTINELA-erro'}})",
+        (answering(usage(extra="SENTINELA-resposta")), None),
+        (
+            "print('SENTINELA-texto', file=sys.stderr)\nprint('SENTINELA-saida')",
+            "invalid_response",
+        ),
+        (
+            "recv()\nsend({'type': 'control_response', 'response': {'subtype': 'error',\n"
+            "      'request_id': 'metreo-initialize', 'error': 'SENTINELA-erro'}})",
+            "process_error",
+        ),
     ],
 )
-def test_credentials_are_not_read_and_no_process_text_is_kept(sandbox, fake, body) -> None:
+def test_credentials_are_not_read_and_no_process_text_is_kept(
+    sandbox, fake, opened, body, reason
+) -> None:
     credentials = sandbox.config / ".credentials.json"
     credentials.write_text('{"token": "SENTINELA-credencial"}')
-    # Sem permissão de leitura: abrir o arquivo falharia a consulta.
     credentials.chmod(0)
     fake.write(body)
-    collect(sandbox)
+    opened.clear()  # a criação acima também é uma abertura
+    assert collect(sandbox) == (0 if reason is None else 1), sandbox.output
+    assert snapshot(sandbox)["failure_reason"] == reason
+    assert any(path.startswith(str(sandbox.state)) for path in opened)  # o gancho vê as aberturas
+    assert not [path for path in opened if path.endswith(".credentials.json")]
     assert "SENTINELA" not in sandbox.output
     for path in sandbox.state.rglob("*"):
         if path.is_file():
@@ -306,6 +361,23 @@ def test_the_most_recent_reading_of_each_window_wins() -> None:
     assert state.windows["five_hour"].used_percentage == 40
     # Uma resposta anterior à captura não a substitui.
     assert queried(state, 50, 6).windows["five_hour"].used_percentage == 40
+
+
+def test_statusline_captures_while_a_query_is_running(sandbox, fake) -> None:
+    """CA15: a consulta não segura a trava que a `statusLine` espera por só 0,2 s."""
+    lock = str(sandbox.state / "claude_code" / "capture.lock")
+    probe = (
+        "import fcntl\n"
+        f"with open({lock!r}, 'a') as handle:\n"
+        "    try:\n"
+        "        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "        record('lock', 'livre')\n"
+        "    except OSError:\n"
+        "        record('lock', 'presa')\n"
+    )
+    fake.write(probe + answering(usage()))
+    assert collect(sandbox) == 0, sandbox.output
+    assert fake.records("lock") == ["livre"]
 
 
 # CA15 e CA16
