@@ -50,7 +50,7 @@ NEVER_COLLECTED_SYMBOL = "○"
 READ_ERROR_SYMBOL = "!"
 # Comando que gera a primeira leitura de cada harness.
 FIRST_READ_COMMANDS = {
-    Harness.CLAUDE_CODE: "metreo claude install",
+    Harness.CLAUDE_CODE: "metreo claude collect",
     Harness.CODEX_CLI: "metreo codex collect",
     Harness.ANTIGRAVITY: "metreo antigravity collect",
     Harness.OPENCODE_GO: "metreo opencode-go collect",
@@ -70,7 +70,7 @@ READ_ERROR_TEXTS = {
 }
 # De onde vem a leitura de cada harness.
 SOURCE_TEXTS = {
-    Harness.CLAUDE_CODE: "statusline do Claude Code",
+    Harness.CLAUDE_CODE: "statusline e consulta de uso do Claude Code",
     Harness.CODEX_CLI: "app-server do Codex CLI",
     Harness.ANTIGRAVITY: "comando /usage do agy",
     Harness.OPENCODE_GO: "API do OpenCode Go",
@@ -130,6 +130,22 @@ def format_duration(delta: timedelta) -> str:
     if hours:
         return f"{hours}h{minutes}m"
     return f"{minutes}m"
+
+
+def format_long_duration(delta: timedelta) -> str:
+    """As duas maiores unidades por extenso, truncada e sem a parte zerada."""
+    minutes = int(delta.total_seconds() // 60)
+    if minutes < 1:
+        return "menos de 1 minuto"
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    parts = ((days, "dia"), (hours, "hora"), (minutes, "minuto"))
+    first = next(index for index, (amount, _) in enumerate(parts) if amount)
+    return " e ".join(
+        f"{amount} {name}{'s' if amount > 1 else ''}"
+        for amount, name in parts[first : first + 2]
+        if amount
+    )
 
 
 def format_local(moment: datetime) -> str:

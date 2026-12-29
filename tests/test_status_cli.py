@@ -300,7 +300,7 @@ def test_summary_shows_state_times_and_windows() -> None:
 
 def test_summary_tells_states_apart() -> None:
     texts = [status.render_summary(reads(), NOW).split("\n\n")]
-    commands = ("claude install", "codex collect", "antigravity collect", "opencode-go collect")
+    commands = ("claude collect", "codex collect", "antigravity collect", "opencode-go collect")
     for block, command in zip(texts[0], commands, strict=True):
         assert "nunca foi coletado ou não está instalado" in block
         assert f"`metreo {command}`" in block
