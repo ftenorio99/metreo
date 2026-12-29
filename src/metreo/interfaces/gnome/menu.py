@@ -35,10 +35,9 @@ from metreo.intelligence.presentation import (
     NO_ACTIVE_ALERTS,
     alert_error_texts,
     alert_pieces,
-    index_pieces,
     ordered_alerts,
 )
-from metreo.intelligence.sustainable_index import evaluate_sustainable_index
+from metreo.intelligence.spending import spending_sentence
 
 from .state import Reading
 
@@ -50,6 +49,7 @@ READ_FAILED = "METREO: erro de leitura"
 NOT_READ = "ainda não lido"
 ALERTS_NOT_READ = "alertas ainda não lidos"
 ALERT_LIMIT = 5
+WINDOW_LIMIT = 8
 TEXT_LIMIT = 100
 RETRY_TEXT = "Tentar ler os alertas de franquia de novo"
 INTERNAL_ERROR = "! erro interno do METREO na última leitura"
@@ -174,10 +174,40 @@ def _last_success(reading: Reading, harness: Harness) -> str | None:
 
 
 def _submenu(harness: Harness, texts: dict[str, str | None]) -> tuple[Item, ...]:
-    slots = ["state", "command", "renewal", "ics"]
+    slots = ["state", "command", "renewal"]
+    slots += [f"window{n}" for n in range(WINDOW_LIMIT)]
+    slots += ["more"]
     slots += [f"health{n}" for n in range(_HEALTH_SLOTS)]
     slots += ["success"]
     return tuple(_item(f"{harness.value}.{slot}", texts.get(slot)) for slot in slots)
+
+
+def _window_text(metric: QuotaMetric, reading: Reading) -> str:
+    """`janela: frase`; sem espaço, o corte é no nome do grupo, nunca na frase."""
+    sentence = spending_sentence(metric, DEFAULT_POLICIES[metric.identity.harness], reading.at)
+    text = f"{window_label(metric)}: {sentence}"
+    group = metric.identity.limit_group
+    if len(text) <= TEXT_LIMIT or group == "default":
+        return text
+    window = f"{metric.identity.window}: {sentence}"
+    # Sobram o espaço antes da janela e as reticências.
+    room = TEXT_LIMIT - len(window) - 2
+    return f"{group[:room]}… {window}" if room > 0 else window
+
+
+def _window_texts(reading: Reading, harness: Harness) -> dict[str, str]:
+    """As janelas com valor, na ordem da TUI, com `default` primeiro."""
+    snapshot = reading.snapshots[harness].snapshot
+    if snapshot is None or snapshot.status is CollectorStatus.DISABLED:
+        return {}
+    valued = [metric for metric in snapshot.metrics if metric.has_value]
+    valued.sort(key=lambda metric: metric.identity.limit_group != "default")
+    texts = {f"window{n}": _window_text(m, reading) for n, m in enumerate(valued[:WINDOW_LIMIT])}
+    hidden = len(valued) - WINDOW_LIMIT
+    if hidden > 0:
+        noun = "janela" if hidden == 1 else "janelas"
+        texts["more"] = f"e mais {hidden} {noun}; veja na TUI"
+    return texts
 
 
 def _harness_item(reading: Reading | None, harness: Harness) -> Item:
@@ -207,18 +237,15 @@ def _harness_item(reading: Reading | None, harness: Harness) -> Item:
     for number, text in enumerate(provider[:_HEALTH_SLOTS]):
         texts[f"health{number}"] = text
 
+    texts.update(_window_texts(reading, harness))
     metric = _window(reading, harness)
     if metric is None:
         pieces = [state]
     else:
-        index = evaluate_sustainable_index(metric, DEFAULT_POLICIES[harness], reading.at)
-        ics = index_pieces(index)
-        texts["ics"] = _SEPARATOR.join(ics)
         texts["renewal"] = _renewal(reading, metric)
         pieces = [
             f"{_percent(metric)} {window_label(metric)}",
             *_marks(reading, metric),
-            "ICS indisponível" if index.condition is None else ics[-1],
         ]
     texts["success"] = _last_success(reading, harness)
     text = _SEPARATOR.join([f"{symbol} {name}", *pieces, provider[0]])

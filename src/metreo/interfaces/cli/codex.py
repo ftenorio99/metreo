@@ -5,7 +5,6 @@ localização, consulta, conversão e gravação. Nenhuma mensagem leva texto da
 """
 
 import os
-import signal
 import sys
 import time
 from collections.abc import Callable
@@ -22,6 +21,7 @@ from metreo.collectors.codex_app_server import (
 )
 from metreo.core.merge import CollectionResult, merge_snapshot
 from metreo.core.snapshot import CollectorStatus, FailureReason, Harness
+from metreo.interfaces.cli.signals import Interrupt, Signals
 from metreo.storage import files
 from metreo.storage.records import CorruptState
 from metreo.storage.snapshots import load_snapshot_strict as load_snapshot
@@ -30,7 +30,6 @@ from metreo.storage.snapshots import save_snapshot
 LOCK_SECONDS = 5.0
 INTERVAL = timedelta(seconds=30)
 INTERVAL_AFTER_FAILURE = timedelta(seconds=120)
-_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 _INVALID_PATH = {
     "not_executable": "codex: o caminho de --codex não é um executável",
@@ -48,67 +47,17 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-class _Interrupt(BaseException):
-    """Sinal recebido sem app-server em execução. `BaseException` para não virar falha."""
-
-    def __init__(self, signum: int) -> None:
-        super().__init__(signum)
-        self.signum = signum
-
-
-class _Signals:
-    """Handlers de `SIGTERM`, `SIGINT` e `SIGHUP` do passo 0 ao fim do passo 5.
-
-    Fora da consulta o handler interrompe na hora. Durante a consulta (`deferred`) ele só
-    registra o primeiro sinal e acorda o laço pelo `set_wakeup_fd`, sem levantar exceção.
-    """
-
-    def __init__(self) -> None:
-        self.deferred = False
-        self.pending: int | None = None
-        self._read = self._write = -1
-
-    def install(self) -> None:
-        self._read, self._write = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
-        signal.set_wakeup_fd(self._write, warn_on_full_buffer=False)
-        for signum in _SIGNALS:
-            signal.signal(signum, self._handle)
-
-    def _handle(self, signum: int, _frame: object) -> None:
-        if not self.deferred:
-            raise _Interrupt(signum)
-        if self.pending is None:
-            self.pending = signum
-
-    def fileno(self) -> int:
-        return self._read
-
-    def requested(self) -> int | None:
-        return self.pending
-
-    def restore(self) -> None:
-        """Volta os três sinais ao padrão do sistema (`SIG_DFL`)."""
-        if self._read == -1:
-            return
-        for signum in _SIGNALS:
-            signal.signal(signum, signal.SIG_DFL)
-        signal.set_wakeup_fd(-1)
-        os.close(self._read)
-        os.close(self._write)
-        self._read = self._write = -1
-
-
 def _say(message: str) -> None:
     print(message, file=sys.stderr)
 
 
 def collect(codex: str | None, force: bool, now: Callable[[], datetime] = _utcnow) -> int:
     """Executa uma coleta e devolve o código de saída."""
-    signals = _Signals()
+    signals = Signals()
     try:
         signals.install()
         return _collect(codex, force, now, signals)
-    except _Interrupt as interrupt:
+    except Interrupt as interrupt:
         _say("codex: coleta interrompida")
         return 128 + interrupt.signum
     except Exception:
@@ -118,7 +67,7 @@ def collect(codex: str | None, force: bool, now: Callable[[], datetime] = _utcno
         signals.restore()
 
 
-def _collect(codex: str | None, force: bool, now: Callable[[], datetime], signals: _Signals) -> int:
+def _collect(codex: str | None, force: bool, now: Callable[[], datetime], signals: Signals) -> int:
     # Passo 0: validação de `--codex`.
     explicit = None
     if codex is not None:
@@ -148,7 +97,7 @@ def _locked(
     explicit: str | None,
     force: bool,
     now: Callable[[], datetime],
-    signals: _Signals,
+    signals: Signals,
 ) -> int:
     path = directory / "snapshot.json"
     lock = directory / "snapshot.lock"
@@ -214,7 +163,7 @@ def _consult(
     attempted_at: datetime,
     generation: int,
     now: Callable[[], datetime],
-    signals: _Signals,
+    signals: Signals,
 ) -> tuple[CollectionResult, str | None]:
     def failure(status: CollectorStatus, reason: FailureReason | None = None) -> CollectionResult:
         return codex_cli.failure_result(
@@ -245,7 +194,7 @@ def _consult(
             cancel=signals,
         )
     except CodexInterrupted as interrupted:
-        raise _Interrupt(interrupted.signum) from None
+        raise Interrupt(interrupted.signum) from None
     except CodexAbsent:
         failed = failure(CollectorStatus.ABSENT), absent_message
     except CodexFailure as error:
@@ -261,7 +210,7 @@ def _consult(
     # Um sinal registrado vale também quando a consulta falhou (ex.: chegou durante o
     # encerramento do grupo depois de um timeout): sai com 128 + n, sem gravar.
     if signals.pending is not None:
-        raise _Interrupt(signals.pending)
+        raise Interrupt(signals.pending)
     if failed is not None:
         return failed
 

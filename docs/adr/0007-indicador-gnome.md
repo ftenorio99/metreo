@@ -11,7 +11,7 @@ O PRD (F12) pede um indicador nativo para Ubuntu/GNOME Wayland que consuma o est
 - **Mecanismo:** PyGObject com GTK 3 e AyatanaAppIndicator3 (StatusNotifierItem), ícones simbólicos do tema e menu com número fixo de itens, ocultos quando vazios e atualizados no lugar. Os itens informativos ficam habilitados e sem ação, para o teclado passar por eles.
 - **Interpretador:** `metreo indicator` troca o processo por `/usr/bin/python3 -I`, que acrescenta a raiz do pacote ao fim de `sys.path`. Só `interfaces/gnome/backend.py` importa `gi`, e o indicador usa apenas a biblioteca padrão além dele. A TUI e a CLI abrem com o interpretador que chamou o comando.
 - **Início:** manual, com autostart XDG só documentado. A instância única é um nome no D-Bus da sessão, que some com o processo.
-- **Leitura:** o indicador só lê, a cada 30 s. Os alertas são relidos quando um arquivo de alertas, snapshot ou saúde muda, ou a cada 5 min.
+- **Leitura:** o indicador só lê, a cada 30 s (o [ADR 0011](0011-consulta-de-uso-do-claude-code.md) substitui este "só lê": ele passa a disparar a consulta de uso do Claude Code). Os alertas são relidos quando um arquivo de alertas, snapshot ou saúde muda, ou a cada 5 min.
 - **Cofre:** a chave é lida com `get_key(create=False)`, sem ser guardada entre leituras. Depois de uma falha, o cofre fica 10 min sem consulta, e o menu oferece tentar de novo.
 
 ## Alternativas consideradas

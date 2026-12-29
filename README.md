@@ -99,7 +99,7 @@ Quem usava o METREO pelo clone troca os caminhos do `.venv` pelos do pacote **an
 
 ## Captura do Claude Code
 
-O METREO lê a franquia de 5 horas e de 7 dias do JSON que o Claude Code entrega à `statusLine`. Funciona sem a Fábrica Next e preserva a statusline que você já tem. Contrato completo na [SPEC-5](specs/SPEC-5.md).
+O METREO lê a franquia de 5 horas e de 7 dias do JSON que o Claude Code entrega à `statusLine` e, sem sessão aberta, pela [consulta de uso](#consulta-de-uso-sem-sessão). Funciona sem a Fábrica Next e preserva a statusline que você já tem. Contrato completo na [SPEC-5](specs/SPEC-5.md).
 
 ```bash
 metreo claude install    # passa a entrada da statusLine pelo METREO
@@ -117,6 +117,17 @@ Os dois alteram só o `settings.json` de `$CLAUDE_CONFIG_DIR` (sem a variável, 
 - Se o Python ou o pacote sumirem, a statusline anterior continua, mas a captura para.
 
 **Comandos anteriores não suportados** (a instalação recusa, sem alterar nada): com erro de sintaxe, com sintaxe exclusiva do `bash` (como `<(...)`), com `<<` ou terminados em `\`. O comando passa a rodar entre parênteses: no `dash`, um `alias` definido nele deixa de valer; no `bash`, `shopt -s extglob` seguido de um padrão extglob vira erro.
+
+### Consulta de uso sem sessão
+
+```bash
+metreo claude collect          # consulta o limite uma vez e grava
+metreo claude collect --force  # ignora o intervalo mínimo
+```
+
+Funciona com ou sem o `install`. O METREO abre o `claude` (procurado no `PATH`, em `~/.local/bin/claude` e em `~/.claude/local/claude`), pede só o uso, sem mensagem a nenhum modelo, sem hooks, MCP nem sessão gravada, e não lê o arquivo de credenciais. A TUI e o indicador rodam essa consulta sozinhos enquanto abertos. Há no máximo uma por vez, com intervalo de 90 s depois de um sucesso e de 300 s depois de uma falha. Vale a leitura mais recente de cada janela, da consulta ou da `statusLine`. Quem usa proxy só pelas configurações do Claude Code, ou entra só por variável de ambiente, fica sem a consulta ([ADR 0011](docs/adr/0011-consulta-de-uso-do-claude-code.md)).
+
+`metreo claude uninstall` remove só a `statusLine`: com a TUI ou o indicador abertos, a leitura volta pela consulta.
 
 **O que a desinstalação remove:** o trecho do METREO no comando, o registro, a captura e o `snapshot.json` do Claude Code (a captura e o snapshot também são apagados na troca de perfil e de diretório de estado). Se não havia statusline antes, a chave `statusLine` sai inteira, inclusive campos que você tenha acrescentado nela.
 
@@ -262,7 +273,7 @@ metreo status --statusline  # uma linha, com o tempo até renovar
 metreo status --tmux        # uma linha curta
 ```
 
-As três opções não se combinam. As linhas compactas mostram, por harness, o **percentual restante** da janela mais restritiva (`~` indica valor estimado; `--`, sem valor) e as marcas `bloqueado`, `falha`, `ausente`, `indisponível` e `antigo`. Sem coleta periódica, uma leitura aparece como antiga 180 s depois da última coleta ou captura. O Claude Code só tem dados depois de uma captura gravada com o METREO instalado.
+As três opções não se combinam. As linhas compactas mostram, por harness, o **percentual restante** da janela mais restritiva (`~` indica valor estimado; `--`, sem valor) e as marcas `bloqueado`, `falha`, `ausente`, `indisponível` e `antigo`. Sem coleta periódica, uma leitura aparece como antiga 180 s depois da última coleta ou captura. O Claude Code só tem dados depois de uma captura da `statusLine` ou de uma consulta de uso.
 
 **Códigos de saída:**
 
@@ -296,7 +307,9 @@ As três opções não se combinam. As linhas compactas mostram, por harness, o 
 
 ### Ritmo sustentável (ICS)
 
-O Índice de Consumo Sustentável é o ritmo que gastaria o percentual restante exatamente até a renovação, em `%/h` (janelas de até um dia) ou `%/dia`. O **saldo ideal** é o que restaria num gasto uniforme; na TUI, `┃` marca essa posição sobre a barra. A condição compara o restante com o saldo ideal: `folga` (acima), `equilíbrio` (até 1 ponto percentual para cada lado) ou `contenção` (abaixo). Sem cálculo, aparece `ICS indisponível` e o motivo.
+O Índice de Consumo Sustentável é o ritmo que gastaria o percentual restante exatamente até a renovação, em `%/h` (janelas de até um dia) ou `%/dia`. O **saldo ideal** é o que restaria num gasto uniforme. A condição compara o restante com o saldo ideal: `folga` (acima), `equilíbrio` (até 1 ponto percentual para cada lado) ou `contenção` (abaixo). Sem cálculo, aparece `ICS indisponível` e o motivo. Esses termos aparecem no `status`, nos alertas e na configuração do alerta de ritmo.
+
+A TUI e o menu do indicador mostram, em cada janela, uma frase como `Restam 53% e faltam 3 dias e 4 horas, então dá para gastar 16,7% por dia`, ou o motivo de não haver conta. A taxa é o ICS; faltando menos de uma hora ou de um dia, a frase não traz taxa.
 
 O ICS não garante consumo futuro nem prevê nada. Uma taxa alta perto da renovação **não é franquia adicional**: é só o pouco que resta dividido por um tempo curto.
 
@@ -401,22 +414,25 @@ A verificação do serviço tem prazo de 3 s e o envio, de 5 s: com evento pende
 
 ## Painel no terminal (TUI)
 
-Cada janela mostra também o [ICS](#ritmo-sustentável-ics), e cada cartão, a [saúde do provedor](#saúde-do-provedor-e-coincidências).
+Cada janela mostra também a [frase de gasto](#ritmo-sustentável-ics), e cada cartão, a [saúde do provedor](#saúde-do-provedor-e-coincidências).
 
 `metreo tui` abre um painel com um cartão por harness (Claude Code, Codex CLI, Antigravity e OpenCode Go): a janela mais restritiva em destaque e, abaixo, todas as janelas com percentual restante, horário local da renovação e contagem regressiva. Cada cartão diz o estado do harness e a fonte da leitura; cada janela mostra, com símbolo e texto, os atributos fora do normal: as marcas do [`metreo status`](#consulta-do-estado) e ainda `aguardando`, `estimado`, `parcial`, `completude desconhecida` e `bloqueio desconhecido`. A cor, ANSI, só reforça o símbolo de estado; o rótulo fica na cor normal do texto. Um harness em falha mostra a última coleta bem-sucedida, a última tentativa e o motivo. Exige um terminal interativo.
 
-O cartão tem três partes. No topo, em negrito, o gargalo. No meio, as janelas, com duas linhas cada: a da franquia (janela, barra, percentual restante, horário da renovação e quanto falta) e a do ritmo (condição, ICS e saldo ideal). No fim, o estado do harness, a fonte e o provedor. Com mais de uma janela, `◀ gargalo` aponta a do destaque, e uma marca igual em todas elas sai uma vez só, depois de `todas as janelas`, junto do estado. O ano da data só aparece quando não é o corrente. Acima dos cartões ficam o horário da leitura mostrada e o bloco `Alertas`, com a contagem dos ativos.
+O cartão tem três partes. No topo, em negrito, o gargalo. No meio, as janelas: a linha da franquia (janela, barra, percentual restante e horário da renovação) e, abaixo, a frase de gasto. No fim, o estado do harness, a idade da última leitura, a fonte e o provedor. Com mais de uma janela, `◀ gargalo` aponta a do destaque, e uma marca igual em todas elas sai uma vez só, depois de `todas as janelas`, junto do estado. O ano da data só aparece quando não é o corrente. Acima dos cartões ficam o horário da leitura mostrada e o bloco `Alertas`, com a contagem dos ativos.
 
 ```text
 ╭─ 1 Claude Code ───────────────────────────────────────────────────────╮
 │ 53% · 7d · renova em 27/12 04:00 · faltam 3d4h                        │
 │                                                                       │
-│ 5h  █████████████████┃██░  96% · 24/12 03:20 · 4h19m                  │
-│     ▲ folga +9,6 pp · ICS 22,2 %/h · saldo ideal 86,4%                │
-│ 7d  █████████┃█░░░░░░░░░░  53% · 27/12 04:00 · 3d4h · ◀ gargalo       │
-│     ▲ folga +7,2 pp · ICS 16,5 %/dia · saldo ideal 45,8%              │
+│ 5h  ███████████████████░  96% · 24/12 03:20                           │
+│     Restam 96% e faltam 4 horas e 19 minutos, então dá para gastar    │
+│     22,2% por hora                                                    │
+│ 7d  ██████████░░░░░░░░░░  53% · 27/12 04:00 · ◀ gargalo               │
+│     Restam 53% e faltam 3 dias e 4 horas, então dá para gastar 16,7%  │
+│     por dia                                                           │
 │                                                                       │
-│ ● ok · fonte: statusline do Claude Code                               │
+│ ● ok · última leitura há menos de 1 minuto                            │
+│ fonte: statusline e consulta de uso do Claude Code                    │
 │ todas as janelas · □ bloqueio desconhecido                            │
 │ ✓ provedor Anthropic: operacional                                     │
 ╰───────────────────────────────────────────────────────────────────────╯
@@ -453,7 +469,7 @@ A tecla `c` mostra a situação do [alerta de ritmo](#alertas) e a da [chave do 
 - **Cancelar:** `Esc` num campo ou na confirmação não grava nada. Durante a gravação ou a remoção da chave, `Esc` cancela a operação; como o cofre pode ter concluído antes, a tela consulta a situação de novo.
 - **A chave não aparece:** ela não é mostrada, copiada nem gravada em arquivos do METREO. Uma colagem com conteúdo inválido (como uma quebra de linha no meio) é recusada inteira. O `metreo tui` ignora as variáveis `TEXTUAL`, `TEXTUAL_DEBUG` e `TEXTUAL_LOG`, que fariam as teclas digitadas irem para arquivo.
 
-**Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. O Claude Code continua passivo: a leitura dele vem da statusline. Ao abrir, a cada 180 s e a cada `r`, o painel roda também `health collect`, sem `--force` (mínimo de 120 s entre consultas a um provedor). A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
+**Ritmo de coleta:** ao abrir e a cada 60 s, o painel roda `claude collect`, `codex collect`, `antigravity collect` e `opencode-go collect` em segundo plano, sem `--force` e respeitando o intervalo mínimo de cada um. A leitura do Claude Code vem da consulta e da statusline. Ao abrir, a cada 180 s e a cada `r`, o painel roda também `health collect`, sem `--force` (mínimo de 120 s entre consultas a um provedor). A tela relê o estado ao fim de cada coleta e a cada 15 s. Quando um `r` não gera tentativa nova, o rodapé diz de quais harnesses.
 
 Abra o painel num shell em que `codex` e `agy` estejam no `PATH` (com `fnm` ou `nvm`, o do seu shell interativo). Sem isso, a coleta marca o harness como ausente, mesmo que uma leitura anterior tenha sido feita com `--codex` ou `--agy`; o valor é preservado, mas aparece como indisponível.
 
@@ -470,7 +486,7 @@ Com 104 colunas ou mais, os cartões ficam em 2 colunas. Ao sair, as coletas em 
 
 ## Indicador no GNOME
 
-`metreo indicator` mostra no painel do Ubuntu/GNOME a franquia mais restritiva entre os quatro harnesses (como `Codex 12% 5h`) e, num menu nativo, o resumo de cada um, os [alertas](#alertas) ativos e os atalhos para abrir a TUI ou o `metreo status` num terminal novo.
+`metreo indicator` mostra no painel do Ubuntu/GNOME a franquia mais restritiva entre os quatro harnesses (como `Codex 12% 5h`) e, num menu nativo, o resumo de cada um (com a frase de gasto de até 8 janelas no submenu), os [alertas](#alertas) ativos e os atalhos para abrir a TUI ou o `metreo status` num terminal novo.
 
 Precisa do Python 3.14 ou mais novo em `/usr/bin/python3`, da extensão `ubuntu-appindicators` e destes pacotes:
 
@@ -481,7 +497,7 @@ metreo indicator
 
 Roda em primeiro plano, sem instalar serviço nem autostart, e sai por `Sair`, `SIGINT`, `SIGTERM` ou `SIGHUP`. Só há um por sessão.
 
-**Origem e idade dos dados:** o indicador só lê o que já foi gravado. Não coleta, não avalia alertas e não usa a rede: os números vêm das coletas, da TUI e da statusline do Claude Code. Sem nenhuma delas rodando, a leitura envelhece, ganha a marca `antigo`, e o submenu de cada harness diz há quanto tempo foi a última leitura válida. Os snapshots e a saúde são relidos a cada 30 s; os alertas, quando o estado muda ou a cada 5 min.
+**Origem e idade dos dados:** o indicador lê o que já foi gravado e, ao abrir e a cada 120 s, roda `claude collect`, sem avaliar alertas. Os demais números vêm das coletas e da TUI. Sem elas, a leitura envelhece, ganha a marca `antigo`, e o submenu de cada harness diz há quanto tempo foi a última leitura válida. Os snapshots e a saúde são relidos a cada 30 s; os alertas, quando o estado muda ou a cada 5 min.
 
 **Sem a extensão:** o indicador continua rodando, avisa no stderr que o painel não aceita indicadores e aparece sozinho quando o serviço voltar. Enquanto isso, use `metreo tui` ou `metreo status`.
 
@@ -571,9 +587,11 @@ src/metreo/
 │   ├── antigravity.py       # Coletor do Google Antigravity
 │   ├── claude_code.py       # Captura do Claude Code
 │   ├── claude_settings.py   # Instalação na statusLine do Claude Code
+│   ├── claude_usage.py      # Consulta de uso do Claude Code
 │   ├── codex_app_server.py  # Cliente do `codex app-server`
 │   ├── codex_cli.py         # Coletor do Codex CLI
 │   ├── http_json.py         # `GET` de JSON com limites de rede
+│   ├── line_process.py      # Laço comum das consultas a um processo
 │   ├── opencode_go.py       # Coletor do OpenCode Go
 │   ├── provider_status.py   # Páginas de status dos provedores
 │   └── secret_store.py      # Reexport do adaptador do Secret Service
@@ -595,6 +613,7 @@ src/metreo/
 │   ├── alerts.py            # Motor de alertas
 │   ├── coincidence.py       # Coincidência entre sinais locais e incidentes
 │   ├── presentation.py      # Textos do ICS, da saúde, dos alertas e das notificações
+│   ├── spending.py          # Frase de gasto de cada janela
 │   └── sustainable_index.py # Índice de Consumo Sustentável (ICS)
 └── interfaces/              # Agregador neutro de superfícies (headless)
     ├── cli/                 # Interface de linha de comando (`metreo`)
@@ -602,10 +621,11 @@ src/metreo/
     │   ├── parser.py        # Ajuda e erros de uso em português
     │   ├── alerts.py        # `alerts`, `pace`, `notify` e avaliação ao fim das coletas
     │   ├── antigravity.py   # `antigravity collect`
-    │   ├── claude.py        # `claude install` e `uninstall`
+    │   ├── claude.py        # `claude install`, `uninstall` e `collect`
     │   ├── codex.py         # `codex collect`
     │   ├── health.py        # `health collect`
     │   ├── opencode_go.py   # `opencode-go collect` e `key`
+    │   ├── signals.py       # Sinais durante uma consulta
     │   └── status.py        # `status`
     ├── tui/                 # Painel no terminal (`metreo tui`)
     │   ├── __main__.py      # Entrada, checagem do terminal e código de saída
@@ -619,6 +639,7 @@ src/metreo/
     └── gnome/               # Indicador no painel do GNOME (`metreo indicator`)
         ├── __main__.py      # Entrada pelo Python do sistema, mensagens e códigos de saída
         ├── backend.py       # GTK 3, AyatanaAppIndicator3 e D-Bus
+        ├── collection.py    # Subprocesso da consulta do Claude Code
         ├── indicator.py     # Ciclo de leitura, diferença entre modelos e ações
         ├── menu.py          # Rótulo, ícone e itens a partir de uma leitura
         ├── state.py         # Leitura do estado e quando reler os alertas

@@ -1,5 +1,6 @@
 """Rótulo, ícone e menu do indicador a partir de uma leitura (issue #67)."""
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -164,9 +165,8 @@ def test_harness_item_uses_only_its_own_window() -> None:
     )
     shown = texts(menu.build(found))
     assert menu.build(found).label == "Codex 12% 5h"
-    assert shown["claude_code"].startswith("● Claude Code · 80% opus 7d · folga +")
-    assert shown["codex_cli"].startswith("● Codex CLI · 12% 5h · contenção -")
-    assert shown["codex_cli"].endswith(" pp · provedor OpenAI: operacional")
+    assert shown["claude_code"].startswith("● Claude Code · 80% opus 7d · provedor Anthropic: ")
+    assert shown["codex_cli"] == "● Codex CLI · 12% 5h · provedor OpenAI: operacional"
     assert shown["antigravity"].startswith(
         "○ Antigravity · nunca foi coletado ou não está instalado · provedor Google: "
     )
@@ -177,7 +177,7 @@ def test_harness_item_of_a_blocked_window_without_value() -> None:
     blocked = blocked_without_value(resets_in=-timedelta(minutes=1))
     found = reading(codex_cli=blocked, health=healths(openai=health(now=NOW)))
     assert texts(menu.build(found))["codex_cli"] == (
-        "● Codex CLI · -- 5h · bloqueado · antigo · ICS indisponível · provedor OpenAI: operacional"
+        "● Codex CLI · -- 5h · bloqueado · antigo · provedor OpenAI: operacional"
     )
 
 
@@ -201,7 +201,7 @@ def test_submenu_details_one_item_per_line() -> None:
         "falha na coleta (tempo esgotado)",
         f"renova em {resets} (faltam 2h13m)",
     ]
-    assert lines[2] == "ICS indisponível · sem leitura válida"
+    assert lines[2] == "5h: Sem leitura válida agora; a última, de há menos de 1 minuto, dizia 12%"
     assert lines[3:] == [
         "provedor OpenAI: operacional",
         f"última leitura válida: {format_local(success)} (há 3m)",
@@ -209,7 +209,8 @@ def test_submenu_details_one_item_per_line() -> None:
 
     # 12% até a renovação, em 2h13m de uma janela de 5h.
     calculated = submenu(menu.build(reading(codex_cli=one(CODEX))))
-    assert "ICS 5,4 %/h · saldo ideal 44,3% · contenção -32,3 pp" in calculated
+    phrase = "5h: Restam 12% e faltam 2 horas e 13 minutos, então dá para gastar 5,4% por hora"
+    assert phrase in calculated
 
     renewed = one(CODEX, resets_in=-timedelta(minutes=1))
     assert "renovação já passou" in submenu(menu.build(reading(codex_cli=renewed)))
@@ -225,7 +226,7 @@ def test_submenu_details_one_item_per_line() -> None:
         "nunca foi coletado ou não está instalado",
         "rode `metreo codex collect`",
     ]
-    assert not any("última leitura" in line or "ICS" in line for line in never)
+    assert not any("última leitura" in line or "Restam" in line for line in never)
 
 
 def alert_lines(found) -> list[str]:
@@ -285,3 +286,70 @@ def test_texts_hide_the_account_and_are_cut_without_underscores() -> None:
     line = texts(model)["alerts.active0"]
     assert len(line) == 100 and line.endswith("…")
     assert "meu grupo 5h" in texts(model)["codex_cli"]
+
+
+# --- janelas (issue #86) -----------------------------------------------------------------
+
+
+def valued(count, **options):
+    found = [metric(CODEX, 53.0, group=f"grupo{n}", now=NOW, **options) for n in range(count)]
+    return reading(codex_cli=snapshot(CODEX, *found, now=NOW))
+
+
+def window_lines(model) -> list[str]:
+    prefixes = ("codex_cli.window", "codex_cli.more")
+    return [text for key, text in texts(model).items() if key.startswith(prefixes)]
+
+
+def test_menu_shows_the_same_sentence_as_the_tui() -> None:
+    """Issue #86, CA1."""
+    found = one(CODEX, 53.0, "7d", resets_in=timedelta(days=3, hours=4))
+    assert window_lines(menu.build(reading(codex_cli=found))) == [
+        "7d: Restam 53% e faltam 3 dias e 4 horas, então dá para gastar 16,7% por dia"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("count", "shown", "more"),
+    [(1, 1, None), (8, 8, None), (9, 8, "e mais 1 janela; veja na TUI"), (11, 8, "e mais 3")],
+)
+def test_submenu_shows_up_to_eight_windows_and_the_excess(count, shown, more) -> None:
+    """Issue #86, CA8: sempre 16 itens, 9 deles para janelas, os sem uso ocultos."""
+    model = menu.build(valued(count))
+    harness = next(item for item in model.items if item.key == CODEX.value)
+    assert len(harness.submenu) == 16
+    slots = [i for i in harness.submenu if i.key.split(".")[1].startswith(("window", "more"))]
+    assert len(slots) == 9
+    lines = window_lines(model)
+    assert len(lines) == sum(item.visible for item in slots) == shown + (more is not None)
+    assert lines[0].startswith("grupo0 5h: Restam 53% e faltam ")
+    if more is not None:
+        assert lines[-1].startswith(more)
+
+
+def test_window_without_value_takes_no_item() -> None:
+    """Issue #86, CA8."""
+    assert window_lines(menu.build(reading(codex_cli=blocked_without_value()))) == []
+    assert window_lines(menu.build(reading())) == []
+
+
+@pytest.mark.parametrize(
+    ("group", "start"),
+    [("g" * 8, "gggggggg 5h: "), ("g" * 40, "ggg"), ("meu_grupo_muito_longo_mesmo", "meu grupo")],
+)
+def test_long_line_cuts_the_group_name_and_never_the_sentence(group, start) -> None:
+    """Issue #86, CA8."""
+    found = one(CODEX, 53.0, group=group)
+    sentence = "Restam 53% e faltam 2 horas e 13 minutos, então dá para gastar 23,9% por hora"
+    (line,) = window_lines(menu.build(reading(codex_cli=found)))
+    assert line.startswith(start)
+    assert line.endswith(f"5h: {sentence}")
+    assert len(line) <= 100
+    assert ("…" in line) is (len(group) > 14)
+
+
+def test_no_menu_item_uses_the_old_pace_words() -> None:
+    """Issue #86, CA6."""
+    found = reading(codex_cli=one(CODEX), claude_code=one(CLAUDE, 80.0, "7d"))
+    every = " ".join(texts(menu.build(found)).values())
+    assert not re.search(r"\b(ICS|pp|folga|contenção|equilíbrio|saldo ideal)\b|[┃▲=▼]", every)

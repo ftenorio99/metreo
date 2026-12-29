@@ -55,7 +55,7 @@ _SIGNAL_CODES = {signal.SIGINT: 0, signal.SIGTERM: 143, signal.SIGHUP: 129}
 # A cor só reforça o símbolo, que com o rótulo já diz o estado. O rótulo fica na cor normal do
 # texto, porque o vermelho e o amarelo de várias paletas não chegam a 4,5:1 contra o fundo.
 # `✓` (operacional) e `¿` (desconhecido) ficam sem destaque.
-_TONES = {"ansi_green": "●▲=", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖"}
+_TONES = {"ansi_green": "●", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖"}
 
 # O símbolo só vale onde o cartão o põe: no início da linha, com ou sem o recuo, ou depois de
 # ` · `. No meio de um título de incidente, `!` e `?` são só pontuação.
@@ -87,8 +87,9 @@ Configurações (tecla c)
 Leitura e limites de coleta
 
 Claude Code
-  Origem: statusline do Claude Code (coleta passiva).
-  O `r` não coleta o Claude Code: a leitura chega quando a sessão responde.
+  Origem: statusline e consulta de uso do Claude Code.
+  A consulta não envia mensagem a nenhum modelo e não precisa de sessão.
+  Intervalo mínimo entre consultas: 90 s (300 s depois de uma falha).
 
 Codex CLI
   Origem: app-server do Codex CLI.
@@ -104,9 +105,8 @@ OpenCode Go
 
 Leitura do cartão
   No topo, em negrito, o gargalo: a janela mais restritiva do harness.
-  Cada janela tem duas linhas. A primeira traz a janela, a barra, o %
-  restante, o horário da renovação e quanto falta para ela. A segunda
-  traz o ritmo sustentável.
+  Cada janela tem uma linha com a janela, a barra, o % restante e o
+  horário da renovação e, abaixo, a frase de quanto dá para gastar.
   ◀ gargalo     a janela do destaque, quando há mais de uma
   ▸             nome do grupo de limites das janelas abaixo
   Uma marca igual em todas as janelas, como `bloqueio desconhecido`,
@@ -116,14 +116,12 @@ Leitura do cartão
 O painel coleta ao abrir e a cada {CYCLE_SECONDS:.0f} s.
 Uma leitura fica `antigo` depois de {_MAX_AGE_SECONDS:.0f} s.
 
-Ritmo sustentável (ICS)
-  O ritmo que gastaria o que resta exatamente até a renovação.
-  ┃ na barra marca o saldo ideal: o que restaria num gasto uniforme.
-  ▲ folga       resta mais que o saldo ideal
-  = equilíbrio  até 1 pp acima ou abaixo dele
-  ▼ contenção   resta menos que o saldo ideal
-  O ICS não garante consumo futuro. Uma taxa alta perto da
-  renovação não é franquia adicional.
+A frase de cada janela
+  Diz quanto resta, quanto falta para renovar e quanto dá para gastar
+  por hora ou por dia para o que resta durar até a renovação.
+  Faltando menos de uma hora ou de um dia, ela não traz taxa.
+  Sem conta possível, ela diz o motivo.
+  Uma taxa alta perto da renovação não é franquia extra.
 
 Saúde dos provedores
   Origem: páginas de status oficiais.

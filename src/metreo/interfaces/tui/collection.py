@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from metreo.collectors.opencode_go import ENV_VAR
 from metreo.core.snapshot import Harness
 
-# O Claude Code é passivo: quem grava a leitura dele é a statusline.
 COMMANDS = {
+    Harness.CLAUDE_CODE: "claude",
     Harness.CODEX_CLI: "codex",
     Harness.ANTIGRAVITY: "antigravity",
     Harness.OPENCODE_GO: "opencode-go",

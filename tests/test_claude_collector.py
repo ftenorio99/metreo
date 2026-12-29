@@ -398,7 +398,7 @@ def write_capture(sandbox, config=None) -> None:
 
 
 def collected(sandbox):
-    return check(claude.collect(NOW))
+    return check(claude.captured_result(NOW))
 
 
 def test_collect_states(sandbox, monkeypatch) -> None:

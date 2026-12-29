@@ -75,11 +75,12 @@ def test_main_help_flag_matches_output_without_args(
 def test_main_help_lists_one_described_example_per_command(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Abaixo de `Exemplos:` há oito linhas, cada uma com comando e descrição."""
+    """Abaixo de `Exemplos:` há nove linhas, cada uma com comando e descrição."""
     main([])
     lines = capsys.readouterr().out.split("\nExemplos:\n")[1].rstrip("\n").split("\n")
     commands = [
         "metreo claude install",
+        "metreo claude collect",
         "metreo codex collect",
         "metreo antigravity collect",
         "metreo opencode-go collect",

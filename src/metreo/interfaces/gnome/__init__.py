@@ -1,1 +1,1 @@
-"""Indicador no painel do GNOME, que só lê o estado compartilhado (M4/F12, issue #67)."""
+"""Indicador no painel do GNOME: lê o estado compartilhado e dispara a consulta do Claude Code."""

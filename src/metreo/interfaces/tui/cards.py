@@ -1,10 +1,11 @@
 """Texto do cartão de um harness a partir da leitura do estado e de um instante. Sem E/S.
 
 O cartão tem três partes: o destaque do gargalo; as janelas, cada uma com a linha da franquia
-e a do ritmo; e, por último, o estado do coletor, a fonte e o provedor.
+e a frase de quanto dá para gastar; e, por último, o estado do coletor, a fonte e o provedor.
 """
 
 import math
+import textwrap
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +25,7 @@ from metreo.core.presentation import (
     STATE_TEXTS,
     format_duration,
     format_local,
+    format_long_duration,
     format_percent,
     metric_marks,
     window_label,
@@ -32,12 +34,8 @@ from metreo.core.presentation import (
 from metreo.core.provider_health import HARNESS_PROVIDER, HealthState
 from metreo.core.snapshot import CollectorSnapshot, CollectorStatus, Harness, QuotaMetric
 from metreo.core.staleness import DEFAULT_POLICIES
-from metreo.intelligence.presentation import ProviderEntry, index_pieces, provider_entries
-from metreo.intelligence.sustainable_index import (
-    PaceCondition,
-    SustainableIndex,
-    evaluate_sustainable_index,
-)
+from metreo.intelligence.presentation import ProviderEntry, provider_entries
+from metreo.intelligence.spending import spending_sentence
 from metreo.storage.provider_health import HealthRead
 from metreo.storage.snapshots import SnapshotRead
 
@@ -59,11 +57,6 @@ MARK_SYMBOLS = {
     "parcial": "◐",
     "completude desconhecida": "?",
 }
-CONDITION_SYMBOLS = {
-    PaceCondition.SURPLUS: "▲",
-    PaceCondition.BALANCED: "=",
-    PaceCondition.CONTENTION: "▼",
-}
 HEALTH_SYMBOLS = {
     HealthState.OPERATIONAL: "✓",
     HealthState.MAINTENANCE: "◇",
@@ -73,7 +66,6 @@ HEALTH_SYMBOLS = {
     HealthState.UNKNOWN: "¿",
 }
 COINCIDENCE_SYMBOL = "≡"
-IDEAL_MARKER = "┃"
 GROUP_SYMBOL = "▸"
 # A janela do destaque, apontada na lista quando há mais de uma.
 RESTRICTIVE_MARK = "◀ gargalo"
@@ -92,18 +84,10 @@ def _cells_of(value: float, cells: int) -> int:
     return max(filled, 1) if value > 0 else filled
 
 
-def bar(value: float, cells: int, ideal: float | None = None) -> str:
-    """Barra do % restante: só `0` fica vazia e só `100` fica toda cheia.
-
-    O marcador do saldo ideal entra entre as células, sem substituir nenhuma, e usa a mesma
-    conta da parte cheia, para nunca contradizer os números.
-    """
+def bar(value: float, cells: int) -> str:
+    """Barra do % restante: só `0` fica vazia e só `100` fica toda cheia."""
     filled = _cells_of(value, cells)
-    text = "█" * filled + "░" * (cells - filled)
-    if ideal is None:
-        return text
-    position = _cells_of(ideal, cells)
-    return text[:position] + IDEAL_MARKER + text[position:]
+    return "█" * filled + "░" * (cells - filled)
 
 
 def _pack(pieces: Iterable[str], width: int, indent: str = "") -> list[str]:
@@ -149,15 +133,16 @@ def format_when(moment: datetime, now: datetime) -> str:
 
 
 def _renewal(metric: QuotaMetric, now: datetime, *, labeled: bool) -> list[str]:
-    """No destaque, com os rótulos; na linha da janela, só o horário e a contagem."""
+    """No destaque, com os rótulos e a contagem; na linha da janela, só o horário."""
     resets_at = metric.identity.resets_at
     if resets_at is None:
         return []
     moment = format_when(resets_at, now)
     if has_renewed(metric, now):
         return [f"renovação já passou ({moment})"]
-    countdown = format_duration(resets_at - now)
-    return [f"renova em {moment}", f"faltam {countdown}"] if labeled else [moment, countdown]
+    if not labeled:
+        return [moment]
+    return [f"renova em {moment}", f"faltam {format_duration(resets_at - now)}"]
 
 
 def _highlight(snapshot: CollectorSnapshot, now: datetime, width: int) -> str:
@@ -195,29 +180,23 @@ def _window_lines(
     bar_cells: int,
     label: int,
 ) -> list[str]:
-    """A linha da franquia (janela, barra, %, renovação e marcas) e, abaixo, a do ritmo."""
-    index = evaluate_sustainable_index(metric, DEFAULT_POLICIES[snapshot.harness], now)
+    """A linha da franquia (janela, barra, %, renovação e marcas) e, abaixo, a frase."""
     drawn = ""
     if metric.remaining_percent is not None:
-        drawn = bar(metric.remaining_percent, bar_cells, index.ideal_balance)
-    # A coluna da barra tem sempre a largura da barra com marcador, para alinhar os percentuais.
+        drawn = bar(metric.remaining_percent, bar_cells)
     percent = format_percent(metric.remaining_percent, metric.precision)
-    head = f"{metric.identity.window:<{label}}{drawn:<{bar_cells + 1}} {percent:>4}"
+    head = f"{metric.identity.window:<{label}}{drawn:<{bar_cells}} {percent:>4}"
     indent = " " * label
     lines = _flow([head], [*_renewal(metric, now, labeled=False), *marks], width, indent)
-    first, *others = _index_pieces(index)
-    # O ritmo começa noutra linha, a não ser que continue uma que já desceu por falta de espaço.
-    lines = _flow(lines, [first], width, indent) if len(lines) > 1 else [*lines, indent + first]
-    return _flow(lines, others, width, indent)
-
-
-def _index_pieces(index: SustainableIndex) -> list[str]:
-    """A condição vem primeiro: é o que se lê de relance; a taxa e o saldo ideal a explicam."""
-    pieces = index_pieces(index)
-    if index.condition is None:
-        return pieces
-    *numbers, condition = pieces
-    return [f"{CONDITION_SYMBOLS[index.condition]} {condition}", *numbers]
+    sentence = spending_sentence(metric, DEFAULT_POLICIES[snapshot.harness], now)
+    return lines + textwrap.wrap(
+        sentence,
+        width=width,
+        initial_indent=indent,
+        subsequent_indent=indent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
 
 
 def _entry_lines(entry: ProviderEntry, width: int) -> list[str]:
@@ -314,8 +293,13 @@ def _collector_card(
             ]
         return CardText("--", "\n".join(message + progress))
     windows, shared = _windows(snapshot, now, width, bar_cells)
+    success = snapshot.last_success_at
+    age = []
+    if success is not None and success <= now:
+        age = [f"última leitura há {format_long_duration(now - success)}"]
     state = [
         f"{STATE_SYMBOLS[snapshot.status]} {STATE_TEXTS[snapshot.status]}",
+        *age,
         *progress,
         f"fonte: {SOURCE_TEXTS[harness]}",
     ]
