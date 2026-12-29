@@ -1,4 +1,4 @@
-"""Comandos `metreo claude` e leitura do estado em disco (SPEC-5)."""
+"""Comandos `metreo claude` e leitura do estado em disco (SPEC-5, issue #86)."""
 
 import json
 import os
@@ -9,21 +9,35 @@ import sys
 import time
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
-from datetime import UTC, datetime
+from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from metreo.collectors import claude_code, claude_settings
+from metreo.collectors import claude_code, claude_settings, claude_usage
 from metreo.collectors.claude_settings import Refusal
+from metreo.collectors.claude_usage import ClaudeAbsent, ClaudeFailure, ClaudeInterrupted
 from metreo.core.merge import CollectionResult, merge_snapshot
 from metreo.core.snapshot import FailureReason, Harness
+from metreo.interfaces.cli.signals import Interrupt, Signals
 from metreo.storage import files
+from metreo.storage.records import CorruptState as CorruptSnapshot
 from metreo.storage.snapshots import load_snapshot_strict, save_snapshot
 
 LOCK_SECONDS = 5.0
 CAPTURE_LOCK_SECONDS = 0.2
 _PROBE_SECONDS = 10
 _REGISTRY_VERSION = 1
+INTERVAL = timedelta(seconds=90)
+INTERVAL_AFTER_FAILURE = timedelta(seconds=300)
+
+_STATE_ERROR = "claude: não foi possível acessar o estado do METREO"
+_INTERNAL_ERROR = "claude: erro interno do METREO"
+_CORRUPT_SNAPSHOT = (
+    "claude: claude_code/snapshot.json está corrompido ou é de outra versão e foi preservado; "
+    'veja "Recuperação de estado local" no README'
+)
+_CORRUPT_REGISTRY = "claude: o install.json do METREO está corrompido ou é de outra versão"
+_NOT_FOUND = "claude: executável do Claude Code não encontrado"
 
 
 class CorruptRegistry(ValueError):
@@ -197,6 +211,22 @@ def _released(profile: str) -> bool:
     return claude_settings.MARKER not in (claude_settings.current_command(settings) or "")
 
 
+def _load_capture(state: Path) -> claude_code.CaptureState | None:
+    """A captura gravada; corrompida, é como se não houvesse."""
+    data = _read(_claude_dir(state) / "capture.json")
+    try:
+        return None if data is None else claude_code.parse_state(data)
+    except claude_code.CorruptState:
+        return None
+
+
+def _captured_elsewhere(state: Path, config: str) -> bool:
+    if _read(_claude_dir(state) / "capture.json") is None:
+        return False
+    capture = _load_capture(state)
+    return capture is None or capture.config_dir != config
+
+
 def _registry_needs_write(target: Path, config: str) -> tuple[bool, bool]:
     """Devolve (gravar o registro, apagar a captura do perfil anterior)."""
     try:
@@ -207,7 +237,8 @@ def _registry_needs_write(target: Path, config: str) -> tuple[bool, bool]:
             "apague-o só depois de confirmar que nenhum outro perfil usa o METREO"
         ) from None
     if registered is None:
-        return True, False
+        # Sem registro, a consulta de uso pode ter gravado a leitura de outro perfil.
+        return True, _captured_elsewhere(target, config)
     if registered == config:
         return False, False
     if not _released(registered):
@@ -394,18 +425,20 @@ def _capture(data: bytes, config: str, state: Path, started_at: datetime) -> Non
         files.ensure_private_dir(directory)
         files.remove_leftovers(directory)
         path = directory / "capture.json"
-        previous = _read(path)
-        try:
-            capture = None if previous is None else claude_code.parse_state(previous)
-        except claude_code.CorruptState:
-            capture = None
+        capture = _load_capture(state)
         updated = claude_code.apply_capture(capture, data, config, started_at, datetime.now(UTC))
         if updated is not None:
             files.write_atomic(path, claude_code.dump_state(updated))
             _update_snapshot(directory, updated, deadline)
 
 
-def _update_snapshot(directory: Path, capture: claude_code.CaptureState, deadline: float) -> None:
+def _update_snapshot(
+    directory: Path,
+    capture: claude_code.CaptureState,
+    deadline: float,
+    *,
+    only_new_status: bool = False,
+) -> None:
     """Combina a captura com o snapshot anterior. Chame já com `capture.lock` (nessa ordem).
 
     Um snapshot corrompido levanta antes de qualquer gravação e fica intacto.
@@ -417,11 +450,13 @@ def _update_snapshot(directory: Path, capture: claude_code.CaptureState, deadlin
         generation = 0 if previous is None else previous.generation
         result = claude_code.build_result(capture, True, now, generation)
         merged = merge_snapshot(previous, result, now)
+        if only_new_status and previous is not None and merged.status is previous.status:
+            return
         if merged is not previous:
             save_snapshot(path, merged)
 
 
-def collect(now: datetime | None = None, generation: int = 0) -> CollectionResult:
+def captured_result(now: datetime | None = None, generation: int = 0) -> CollectionResult:
     """Converte a última captura num resultado de coleta, sem alterar nada em disco."""
     now = now or datetime.now(UTC)
     state = files.state_dir()
@@ -442,3 +477,138 @@ def collect(now: datetime | None = None, generation: int = 0) -> CollectionResul
         except CorruptRegistry, claude_code.CorruptState:
             failure = FailureReason.INVALID_RESPONSE
     return claude_code.build_result(capture, present, now, generation, read_failure=failure)
+
+
+def _profile(state: Path) -> tuple[str | None, str]:
+    """O perfil registrado e o que vale: ele, ou o do ambiente sem registro."""
+    registered = _read_registry(state)
+    return registered, registered or config_dir()
+
+
+def _say(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+def collect(force: bool = False) -> int:
+    """`metreo claude collect`: consulta o uso uma vez e grava. Devolve o código de saída."""
+    signals = Signals()
+    try:
+        signals.install()
+        return _collect(force, signals)
+    except Interrupt as interrupt:
+        _say("claude: consulta interrompida")
+        return 128 + interrupt.signum
+    except CorruptRegistry:
+        _say(_CORRUPT_REGISTRY)
+        return 1
+    except CorruptSnapshot:
+        _say(_CORRUPT_SNAPSHOT)
+        return 1
+    except OSError:
+        _say(_STATE_ERROR)
+        return 1
+    except Exception:
+        _say(_INTERNAL_ERROR)
+        return 1
+    finally:
+        signals.restore()
+
+
+def _collect(force: bool, signals: Signals) -> int:
+    state = files.state_dir()
+    directory = _claude_dir(state)
+    files.ensure_private_dir(state)
+    files.ensure_private_dir(directory)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(files.locked(directory / "collect.lock", time.monotonic()))
+        except files.LockTimeout:
+            _say("claude: outra consulta já está em andamento")
+            return 0
+        return _single_flight(state, force, signals)
+
+
+@contextmanager
+def _capture_lock(directory: Path) -> Iterator[float]:
+    """Só na leitura e na gravação: a statusline espera muito pouco por esta trava."""
+    deadline = time.monotonic() + LOCK_SECONDS
+    with files.locked(directory / "capture.lock", deadline):
+        yield deadline
+
+
+def _single_flight(state: Path, force: bool, signals: Signals) -> int:
+    directory = _claude_dir(state)
+    profile = _profile(state)
+    with _capture_lock(directory) as deadline:
+        capture = _load_capture(state)
+        usage = None
+        if capture is not None and capture.config_dir == profile[1]:
+            usage = capture.usage
+        if not force and usage is not None:
+            interval = INTERVAL_AFTER_FAILURE if usage.failed else INTERVAL
+            if timedelta(0) <= datetime.now(UTC) - usage.attempted_at < interval:
+                # A leitura pode ter vencido desde a falha: o estado muda sem nova consulta.
+                if not usage.failed:
+                    return 0
+                _update_snapshot(directory, capture, deadline, only_new_status=True)
+                _say("claude: consulta pulada: a última tentativa falhou; use --force")
+                return 1
+
+    attempted_at = datetime.now(UTC)
+    read, failure = _consult(directory, profile[1], signals)
+    signals.restore()
+
+    with _capture_lock(directory) as deadline:
+        if _profile(state) != profile:
+            _say("claude: o perfil mudou durante a consulta; o resultado foi descartado")
+            return 1
+        files.remove_leftovers(directory)
+        capture = _load_capture(state)
+        if capture is None or capture.config_dir != profile[1]:
+            if capture is not None:
+                _forget(state, "snapshot.json")
+            capture = claude_code.CaptureState(profile[1])
+        updated = claude_code.apply_usage(capture, attempted_at, read, failure)
+        files.write_atomic(directory / "capture.json", claude_code.dump_state(updated))
+        _update_snapshot(directory, updated, deadline)
+
+    if read is not None:
+        return 0
+    if failure is None:
+        _say(_NOT_FOUND)
+    else:
+        _say(f"claude: falha na consulta ({failure.value})")
+    return 1
+
+
+def _consult(
+    directory: Path, profile: str, signals: Signals
+) -> tuple[claude_usage.UsageRead | None, FailureReason | None]:
+    """A leitura, ou o motivo da falha; os dois vazios, o `claude` não foi encontrado."""
+    executable = claude_usage.find_claude(os.environ)
+    if executable is None:
+        return None, None
+    signals.deferred = True
+    read = failure = None
+    try:
+        read = claude_usage.read_usage(
+            executable,
+            cwd=directory,
+            env=claude_usage.child_env(os.environ, profile),
+            timeout=claude_usage.TIMEOUT,
+            cancel=signals,
+        )
+    except ClaudeInterrupted as interrupted:
+        raise Interrupt(interrupted.signum) from None
+    except ClaudeAbsent:
+        pass
+    except ClaudeFailure as error:
+        failure = error.reason
+    except Exception:
+        failure = FailureReason.INTERNAL_ERROR
+    finally:
+        signals.deferred = False
+    # Um sinal que chegou durante o encerramento do processo também vale.
+    if signals.pending is not None:
+        raise Interrupt(signals.pending)
+    return read, failure

@@ -25,6 +25,7 @@ _SYSTEM_PYTHON = "/usr/bin/python3"
 _EXAMPLES = """\
 Exemplos:
   metreo claude install       passa a statusLine do Claude Code pelo METREO
+  metreo claude collect       consulta o limite do Claude Code sem sessão aberta
   metreo codex collect        coleta a franquia do Codex CLI
   metreo antigravity collect  coleta a franquia do Antigravity
   metreo opencode-go collect  coleta a franquia do OpenCode Go
@@ -54,6 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
     actions = claude_parser.add_subparsers(dest="action")
     actions.add_parser("install", help="passa a entrada da statusLine pelo METREO")
     actions.add_parser("uninstall", help="devolve a statusLine anterior")
+    claude_collect = actions.add_parser(
+        "collect", help="consulta o uso do Claude Code uma vez e grava o snapshot dele"
+    )
+    claude_collect.add_argument("--force", action="store_true", help="ignora o intervalo mínimo")
     statusline = actions.add_parser("statusline", help="chamado pelo Claude Code")
     statusline.add_argument("--config-dir", required=True)
     statusline.add_argument("--state-dir", required=True)
@@ -173,6 +178,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return claude.uninstall()
         if args.action == "statusline":
             return claude.statusline(args.config_dir, args.state_dir)
+        if args.action == "collect":
+            # Sem avaliar alertas: isso consultaria o cofre a cada consulta.
+            return claude.collect(args.force)
 
     if args.command == "codex" and args.action == "collect":
         return alerts.after_collect(codex.collect(args.codex, args.force))

@@ -1,0 +1,18 @@
+{
+  "origin": "envelope e chaves de `get_usage` do Claude Code 2.1.358 sem login; janelas sintéticas",
+  "session": {
+    "total_cost_usd": 0,
+    "total_api_duration_ms": 0,
+    "total_duration_ms": 5994,
+    "total_lines_added": 0,
+    "total_lines_removed": 0,
+    "model_usage": {}
+  },
+  "subscription_type": null,
+  "rate_limits_available": true,
+  "rate_limits": {
+    "five_hour": {"utilization": 37, "resets_at": "2026-12-01T17:00:00+00:00"},
+    "seven_day": {"utilization": 12.5, "resets_at": "2026-12-05T09:00:00.000000Z"}
+  },
+  "behaviors": null
+}

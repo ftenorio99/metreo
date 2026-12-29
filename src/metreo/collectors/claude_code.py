@@ -1,7 +1,8 @@
-"""Coletor do Claude Code: avaliação do stdin da statusline e resultado da coleta (SPEC-5).
+"""Coletor do Claude Code: a statusline, a consulta de uso e o resultado da coleta (SPEC-5).
 
 Funções puras. Do stdin só ficam os valores de `rate_limits`, o resumo SHA-256 do
-`session_id` e o tempo de API; nada mais é guardado.
+`session_id` e o tempo de API; da consulta, os valores das duas janelas e quando ela foi
+tentada. Nada mais é guardado.
 """
 
 import hashlib
@@ -26,6 +27,9 @@ from metreo.core.snapshot import (
     Source,
     WindowKind,
 )
+from metreo.core.staleness import DEFAULT_POLICIES
+
+from .claude_usage import UsageRead
 
 STATE_VERSION = 1
 MAX_SESSIONS = 32
@@ -73,6 +77,21 @@ class SessionState:
 
 
 @dataclass(frozen=True)
+class UsageState:
+    """A consulta de uso: última tentativa, último sucesso e por que a última falhou."""
+
+    attempted_at: datetime
+    succeeded_at: datetime | None = None
+    failure: FailureReason | None = None
+    # O `claude` não foi encontrado.
+    absent: bool = False
+
+    @property
+    def failed(self) -> bool:
+        return self.absent or self.failure is not None
+
+
+@dataclass(frozen=True)
 class CaptureState:
     config_dir: str
     windows: Mapping[str, WindowState] = field(default_factory=dict)
@@ -80,6 +99,43 @@ class CaptureState:
     drift_findings: tuple[DriftFinding, ...] = ()
     # Da vista há mais tempo para a mais recente.
     sessions: tuple[SessionState, ...] = ()
+    usage: UsageState | None = None
+
+
+def apply_usage(
+    state: CaptureState,
+    attempted_at: datetime,
+    read: UsageRead | None = None,
+    failure: FailureReason | None = None,
+) -> CaptureState:
+    """Aplica uma consulta. Sem `read` nem `failure`, o `claude` não foi encontrado.
+
+    Vale a leitura mais recente de cada janela, e uma falha não mexe em nenhuma.
+    """
+    previous = state.usage
+    if read is None:
+        succeeded_at = None if previous is None else previous.succeeded_at
+        usage = UsageState(attempted_at, succeeded_at, failure, absent=failure is None)
+        return replace(state, usage=usage)
+    windows = dict(state.windows)
+    for name, found in read.windows.items():
+        stored = windows.get(name)
+        if stored is not None and stored.captured_at and stored.captured_at > read.received_at:
+            continue
+        values = {"used_percentage": found.used_percentage}
+        if found.resets_at is not None:
+            values["resets_at"] = found.resets_at
+        updated = _apply_window(stored, values, WINDOWS[name][1], read.received_at)
+        if updated is not None:
+            windows[name] = updated
+    usage = UsageState(attempted_at, read.received_at)
+    return replace(state, windows=windows, usage=usage)
+
+
+def _is_recent(moment: datetime | None, now: datetime) -> bool:
+    """Dentro da validade de uma leitura."""
+    max_age = DEFAULT_POLICIES[Harness.CLAUDE_CODE].max_age
+    return moment is not None and timedelta(0) <= now - moment <= max_age
 
 
 def apply_capture(
@@ -239,9 +295,17 @@ def build_result(
         return result(CollectorStatus.FAILED, failure_reason=read_failure)
     if state is None:
         return result(CollectorStatus.WAITING)
-    if state.failure is not None:
+    usage = state.usage
+    # A falha só da statusline não conta enquanto a última consulta boa é recente.
+    if state.failure is not None and not (usage and _is_recent(usage.succeeded_at, now)):
         findings = state.drift_findings if state.failure is FailureReason.SCHEMA_DRIFT else ()
         return result(CollectorStatus.FAILED, failure_reason=state.failure, drift_findings=findings)
+    # A falha da consulta só muda o estado quando não resta leitura recente.
+    if usage and usage.failed:
+        if not any(_is_recent(window.captured_at, now) for window in state.windows.values()):
+            if usage.absent:
+                return result(CollectorStatus.ABSENT)
+            return result(CollectorStatus.FAILED, failure_reason=usage.failure)
 
     windows = {name: state.windows[name] for name in WINDOWS if name in state.windows}
     if not any(w.used_percentage is not None or w.invalid for w in windows.values()):
@@ -314,6 +378,14 @@ def dump_state(state: CaptureState) -> bytes:
             for s in state.sessions
         ],
     }
+    if state.usage is not None:
+        usage = state.usage
+        document["usage"] = {
+            "attempted_at": usage.attempted_at.isoformat(),
+            "succeeded_at": usage.succeeded_at and usage.succeeded_at.isoformat(),
+            "failure": usage.failure and usage.failure.value,
+            "absent": usage.absent,
+        }
     return json.dumps(document).encode("ascii")
 
 
@@ -345,6 +417,7 @@ def parse_state(data: bytes) -> CaptureState:
                 for f in document["drift_findings"]
             ),
             sessions=tuple(_parse_session(raw) for raw in document["sessions"]),
+            usage=_parse_usage(document.get("usage")),
         )
     except KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError, RecursionError:
         raise CorruptState("estado de captura inválido") from None
@@ -361,6 +434,19 @@ def _parse_window(raw: dict) -> WindowState:
         _check(_is_number(resets_at) and resets_at > 0)
         datetime.fromtimestamp(resets_at, UTC)
     return WindowState(used, resets_at, captured_at, invalid)
+
+
+def _parse_usage(raw: dict | None) -> UsageState | None:
+    if raw is None:
+        return None
+    succeeded_at, failure, absent = raw["succeeded_at"], raw["failure"], raw["absent"]
+    _check(isinstance(absent, bool))
+    return UsageState(
+        _parse_moment(raw["attempted_at"]),
+        None if succeeded_at is None else _parse_moment(succeeded_at),
+        None if failure is None else FailureReason(failure),
+        absent,
+    )
 
 
 def _parse_session(raw: dict) -> SessionState:
