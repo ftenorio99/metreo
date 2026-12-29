@@ -21,7 +21,7 @@ def _fail(cause, packages=False):
 def _run(python):
     from functools import partial
 
-    from metreo.interfaces.gnome import backend, indicator, state, terminal
+    from metreo.interfaces.gnome import backend, collection, indicator, state, terminal
 
     try:
         gtk = backend.load()
@@ -31,8 +31,12 @@ def _run(python):
     except backend.Unavailable as error:
         return _fail(error.cause, error.packages)
     opener = partial(terminal.open_terminal, python=python)
-    indicator.Indicator(gtk, state.StateReader(), opener).start()
-    gtk.run()
+    collector = collection.ClaudeCollection(python)
+    try:
+        indicator.Indicator(gtk, state.StateReader(), opener, collection=collector).start()
+        gtk.run()
+    finally:
+        collector.close()
     return 0
 
 

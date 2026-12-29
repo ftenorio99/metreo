@@ -32,6 +32,7 @@ class FakeBackend:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.queue: list = []
+        self.timers: dict = {}
         self.stopped = False
 
     def create(self, model, on_action) -> None:
@@ -56,7 +57,8 @@ class FakeBackend:
         self.items[key][1] = visible
 
     def every(self, seconds, callback) -> None:
-        self.period, self.timer = seconds, callback
+        self.timers[seconds] = callback
+        self.period, self.timer = next(iter(self.timers.items()))
 
     def watch_panel(self, callback) -> None:
         self.panel = callback
@@ -74,7 +76,9 @@ class FakeBackend:
 class Loop:
     """Um indicador com as leituras paradas até `finish`."""
 
-    def __init__(self, reader, open_terminal=lambda target, on_failure: True) -> None:
+    def __init__(
+        self, reader, open_terminal=lambda target, on_failure: True, collection=None
+    ) -> None:
         self.backend = FakeBackend()
         self.threads: list = []
         self.warnings: list[str] = []
@@ -84,6 +88,7 @@ class Loop:
             open_terminal,
             spawn=self.threads.append,
             warn=self.warnings.append,
+            collection=collection,
         )
         self.indicator.start()
 

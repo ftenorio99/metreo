@@ -239,6 +239,7 @@ def test_key_reaches_only_the_opencode_go_collection() -> None:
     Collections(spawn, {ENV_VAR: KEY, "PATH": "/x"}).start_all()
 
     assert {name: ENV_VAR in env for name, (_, env) in calls.items()} == {
+        "claude": False,
         "codex": False,
         "antigravity": False,
         "opencode-go": True,

@@ -6,10 +6,12 @@ from collections.abc import Callable, Iterator
 from typing import Protocol
 
 from . import menu
+from .collection import ClaudeCollection
 from .menu import Action, Item, Model
 from .state import Plan, Reading, StateReader
 
 CYCLE_SECONDS = 30
+COLLECT_SECONDS = 120
 NO_PANEL = (
     "metreo: o painel não aceita indicadores (sem org.kde.StatusNotifierWatcher); ative a "
     "extensão ubuntu-appindicators ou use `metreo tui` ou `metreo status`"
@@ -48,7 +50,10 @@ def _warn(text: str) -> None:
 
 
 class Indicator:
-    """Tudo aqui roda no laço da interface; só a leitura do estado vai para outra thread."""
+    """Tudo aqui roda no laço da interface.
+
+    Só a leitura do estado e a espera pela consulta do Claude vão para outra thread.
+    """
 
     def __init__(
         self,
@@ -58,12 +63,15 @@ class Indicator:
         *,
         spawn: Callable[[Callable[[], None]], None] = _spawn,
         warn: Callable[[str], None] = _warn,
+        collection: ClaudeCollection | None = None,
     ) -> None:
         self._backend = backend
         self._reader = reader
         self._open_terminal = open_terminal
         self._spawn = spawn
         self._warn = warn
+        self._collection = collection
+        self._reread_pending = False
         self._reading: Reading | None = None
         self._model = menu.build(None)
         self._running: Plan | None = None
@@ -77,6 +85,19 @@ class Indicator:
         self._backend.watch_panel(self.panel_changed)
         self._backend.every(CYCLE_SECONDS, self.cycle)
         self.cycle()
+        if self._collection is not None:
+            self._backend.every(COLLECT_SECONDS, self.collect)
+            self.collect()
+
+    def collect(self) -> None:
+        """Dispara a consulta do Claude e relê o estado quando ela termina."""
+        try:
+            child = self._collection.start()
+            if child is not None:
+                self._spawn(lambda: self._await(child))
+        except Exception:
+            self._internal_error = True
+            self._render()
 
     def cycle(self, *, force: bool = False) -> None:
         """Começa uma leitura; com outra em andamento, o ciclo é ignorado."""
@@ -90,6 +111,17 @@ class Indicator:
             self._running = None
             self._internal_error = True
             self._render()
+
+    def _await(self, child) -> None:
+        child.wait()
+        self._backend.call_soon(self._collected)
+
+    def _collected(self) -> None:
+        # Com uma leitura em andamento, ela pode ser de antes da gravação: lê de novo depois.
+        if self._running is None:
+            self.cycle()
+        else:
+            self._reread_pending = True
 
     def activate(self, action: Action) -> None:
         if action is Action.QUIT:
@@ -134,9 +166,10 @@ class Indicator:
         else:
             self._reading, self._internal_error = reading, False
         self._render()
-        if self._retry_pending:
-            self._retry_pending = False
-            self.cycle(force=True)
+        retry, reread = self._retry_pending, self._reread_pending
+        self._retry_pending = self._reread_pending = False
+        if retry or reread:
+            self.cycle(force=retry)
 
     def _terminal_failed_later(self) -> None:
         def show() -> None:

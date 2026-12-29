@@ -17,6 +17,7 @@ from textual.geometry import Region
 from textual.widgets import Input, Static
 
 from metreo.collectors.opencode_go import ATTRIBUTES, ENV_VAR, LABEL
+from metreo.core.snapshot import Harness
 from metreo.interfaces.cli import alerts as alerts_cli
 from metreo.interfaces.tui import app as app_module
 from metreo.interfaces.tui import settings as settings_module
@@ -192,7 +193,7 @@ def test_leaving_the_list_keeps_the_focused_card(key) -> None:
         await pilot.press(key)
         await pilot.pause()
         assert not isinstance(world.app.screen, SettingsScreen)
-        assert card(world.app, list(COMMANDS)[1]).has_class("-focused")
+        assert card(world.app, Harness.ANTIGRAVITY).has_class("-focused")
 
     scenario(world, steps)
 
@@ -765,7 +766,7 @@ def test_during_a_key_operation_there_is_only_one_and_escape_cancels_it() -> Non
         assert selected(app) == ACTIONS[1]
         world.finish("codex")
         await world.advance(pilot, 0.2)
-        assert not world.collections.running & {list(COMMANDS)[0]}
+        assert not world.collections.running & {Harness.CODEX_CLI}
 
         await pilot.press("escape", "escape")
         assert child.signals == [signal.SIGINT] and child.terminated == 0

@@ -118,20 +118,23 @@ def scenario(world, steps, size=(120, 40)) -> None:
 
 
 def test_cycles_start_at_open_and_every_60_seconds() -> None:
-    """CA8: coleta em paralelo ao abrir e a cada 60 s, sem `--force` e sem Claude Code."""
+    """CA8: coleta em paralelo ao abrir e a cada 60 s, sem `--force`.
+
+    Issue #86, CA10: a consulta do Claude Code vai junto.
+    """
     world = World()
 
     async def steps(pilot) -> None:
-        assert world.spawned() == ["codex", "antigravity", "opencode-go", "health"]
+        assert world.spawned() == ["claude", "codex", "antigravity", "opencode-go", "health"]
         first = world.children[0]
-        assert first.argv == [sys.executable, "-I", "-m", "metreo", "codex", "collect"]
+        assert first.argv == [sys.executable, "-I", "-m", "metreo", "claude", "collect"]
         assert first.kwargs["stdout"] == first.kwargs["stderr"] == subprocess.DEVNULL
         assert first.kwargs["stdin"] == subprocess.DEVNULL
         world.finish(*COMMANDS.values(), code=1)
         await world.advance(pilot, 59.9)
-        assert len(world.children) == 4
+        assert len(world.children) == 5
         await world.advance(pilot, 0.1)
-        assert world.spawned()[4:] == ["codex", "antigravity", "opencode-go"]
+        assert world.spawned()[5:] == ["claude", "codex", "antigravity", "opencode-go"]
 
     scenario(world, steps)
 
@@ -144,10 +147,10 @@ def test_running_collection_is_not_duplicated() -> None:
         world.finish("antigravity", "opencode-go")
         await world.advance(pilot, 1)
         await pilot.press("r")
-        assert world.spawned()[4:] == ["antigravity", "opencode-go"]
+        assert world.spawned()[5:] == ["antigravity", "opencode-go"]
         world.finish("antigravity", "opencode-go")
         await world.advance(pilot, 59)
-        assert world.spawned()[6:] == ["antigravity", "opencode-go"]
+        assert world.spawned()[7:] == ["antigravity", "opencode-go"]
 
     scenario(world, steps)
 
@@ -193,18 +196,18 @@ def test_refresh_reports_harnesses_without_a_new_attempt(state) -> None:
         world.finish(*PROCESSES)
         await world.advance(pilot, 30)
         await pilot.press("r")
-        assert len(world.children) == 8
+        assert len(world.children) == 10
         assert "--force" not in [word for child in world.children for word in child.argv]
         store(state, Harness.CODEX_CLI)
         world.finish(*COMMANDS.values())
         await world.advance(pilot, 1)
         notice = " ".join(footer(world.app).split())
         assert (
-            "sem nova coleta: Antigravity, OpenCode Go "
+            "sem nova coleta: Claude Code, Antigravity, OpenCode Go "
             "(coleta recente, em andamento em outro processo ou estado inacessível)"
         ) in notice
         await world.advance(pilot, 29)
-        assert len(world.children) == 11
+        assert len(world.children) == 14
         assert "sem nova coleta" not in footer(world.app)
 
     scenario(world, steps)
@@ -262,20 +265,16 @@ def test_help_screen_lists_keys_and_limits_and_returns_to_the_focused_card() -> 
             for key in ("r ", "1 a 4", "setas", "PgUp, PgDn", "?", "Esc", "q ou Ctrl+C"):
                 assert f"\n  {key}" in text, key
             for expected in (
-                "statusline do Claude Code (coleta passiva)",
-                "O `r` não coleta o Claude Code",
+                "statusline e consulta de uso do Claude Code",
+                "não envia mensagem a nenhum modelo",
                 "app-server do Codex CLI",
                 "comando /usage do agy",
                 "API do OpenCode Go",
                 f"fica `antigo` depois de {180} s",
                 # Issue #15, CA21.
-                "Ritmo sustentável (ICS)",
-                "┃ na barra marca o saldo ideal",
-                "▲ folga",
-                "= equilíbrio",
-                "▼ contenção",
-                "O ICS não garante consumo futuro",
-                "renovação não é franquia adicional",
+                # Issue #86, CA6.
+                "A frase de cada janela",
+                "renovação não é franquia extra",
                 "a cada 180 s e no `r`",
                 "Intervalo mínimo entre consultas: 120 s",
             ):
@@ -326,8 +325,6 @@ def test_colors_are_only_ansi_and_cover_only_the_symbol(state) -> None:
             for span in content.spans
             if span.style != "bold"
         }
-        ideal = next(text for text in colored if text in {"▲", "=", "▼"})
-        assert colored.pop(ideal) in {"ansi_green", "ansi_yellow"}
         assert colored == {"●": "ansi_green"}
 
     scenario(world, steps)
@@ -361,7 +358,7 @@ def test_incidents_stay_in_the_alerts_and_out_of_the_cards(state) -> None:
 @pytest.mark.parametrize("prefix", ["", "  ", "97% · ", "  renova · "])
 def test_symbols_are_colored_where_the_card_puts_them(prefix) -> None:
     """Issue #55, CA2, e issue #51, CA1 e CA3: só o símbolo, no tom dele, sem mudar o texto."""
-    tones = {"ansi_green": "●▲=", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖", None: "✓¿"}
+    tones = {"ansi_green": "●", "ansi_yellow": "◌○◷≈◐□?▼◇◒◑◆≡", "ansi_red": "✗■!✖", None: "✓¿"}
     for color, symbols in tones.items():
         for symbol in symbols:
             text = f"título\n{prefix}{symbol} marca · fim"
@@ -387,7 +384,7 @@ def check_layout(world, width: int) -> None:
     # No destaque e na linha da janela: um corte num deles não pode ficar escondido pelo outro.
     for expected in ("<1%", when(world.reset), "bloqueado", "antigo"):
         assert flat.count(expected) == 2, (width, expected, codex)
-    assert len(re.findall(r"\b2h1\dm", flat)) == 2, (width, codex)
+    assert len(re.findall(r"\b2h1\dm", flat)) == 1, (width, codex)
     assert flat.count("faltam 2h1") == 1, (width, codex)
     # Janela com todas as marcas e cartão em falha: nada partido no meio.
     failed = screen_text(cards[3])
@@ -409,14 +406,15 @@ def check_layout(world, width: int) -> None:
 
 
 def check_new_texts(world, width: int) -> None:
-    """Issue #15, CA20: ICS e bloco do provedor inteiros, mesmo quebrando em mais linhas."""
+    """Issue #15, CA20, e issue #86, CA7: frase e bloco do provedor inteiros."""
     texts = [screen_text(card(world.app, harness)) for harness in Harness]
     # Sem espaços: o título e o link longos podem quebrar em qualquer ponto.
     flat = ["".join(text.split()) for text in texts]
-    for index, symbol in enumerate(("▲", "=", "▼")):
-        expected = f"{symbol}{world.conditions[index]}"
+    for value in (75, 50, 20):
+        rate = f"{value / 2.5:.1f}".replace(".", ",")
+        expected = f"Restam{value}%efaltam2horase29minutos,entãodáparagastar{rate}%porhora"
         assert expected in flat[0], (width, expected, texts[0])
-    assert "ICSindisponível" in flat[2], (width, texts[2])
+    assert "Arenovaçãojápassou" in flat[2], (width, texts[2])
     for expected in (
         "◒provedorOpenAI:degradado",
         "páginaoficial:https://status.openai.com",
@@ -460,7 +458,6 @@ def test_new_texts_are_not_cut(state, width) -> None:
     store_health(state, health(HealthState.PARTIAL_OUTAGE, provider=Provider.ANTHROPIC, now=now))
     world = World()
     world.now = now
-    world.conditions = ["folga+25,0pp", "equilíbrio0,0pp", "contenção-30,0pp"]
 
     async def steps(pilot) -> None:
         check_new_texts(world, width)
@@ -595,8 +592,8 @@ def test_quit_waits_for_the_collections_up_to_6_seconds() -> None:
 
     scenario(world, steps)
     world.collections.wait()
-    assert len(world.children) == 4
-    assert [child.terminated for child in world.children] == [1, 1, 1, 1]
+    assert len(world.children) == 5
+    assert [child.terminated for child in world.children] == [1, 1, 1, 1, 1]
 
 
 def test_quit_ends_as_soon_as_the_collections_finish() -> None:

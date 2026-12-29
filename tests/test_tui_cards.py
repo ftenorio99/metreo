@@ -1,5 +1,6 @@
 """Texto dos cartões da TUI (issue #11): destaque, janelas e paridade com o `status`."""
 
+import re
 from dataclasses import replace
 from datetime import timedelta
 
@@ -17,10 +18,11 @@ from metreo.core.snapshot import (
     Precision,
     WindowKind,
 )
+from metreo.core.staleness import DEFAULT_POLICIES
+from metreo.intelligence.spending import spending_sentence
 from metreo.interfaces.cli import status
 from metreo.interfaces.tui.cards import (
     COINCIDENCE_SYMBOL,
-    CONDITION_SYMBOLS,
     HEALTH_SYMBOLS,
     MARK_SYMBOLS,
     NEVER_COLLECTED_SYMBOL,
@@ -30,6 +32,7 @@ from metreo.interfaces.tui.cards import (
     card_text,
     format_when,
 )
+from metreo.storage.provider_health import HealthRead
 from metreo.storage.snapshots import ReadError, SnapshotRead
 from test_status_cli import (
     NOW,
@@ -49,6 +52,21 @@ AGY = Harness.ANTIGRAVITY
 def card(stored=None, harness=CODEX, *, error=None, width=100, bar_cells=20, health=None):
     read = SnapshotRead(stored, error)
     return card_text(harness, read, NOW, width=width, bar_cells=bar_cells, health=health)
+
+
+def phrases(text) -> list[str]:
+    """As frases das janelas, já sem a quebra de linha."""
+    found: list[str] = []
+    after = False
+    for line in windows(text):
+        if not line.startswith(" "):
+            after = True
+        elif after:
+            found.append(line.strip())
+            after = False
+        else:
+            found[-1] += " " + line.strip()
+    return found
 
 
 def windows(text) -> list[str]:
@@ -87,15 +105,15 @@ def test_lists_every_window_under_its_group() -> None:
     plain = metric(AGY, 50.0)
     body = card(snapshot(AGY, five, week, plain), AGY).body
     assert body.splitlines() == [
-        f"5h  ████████┃██░░░░░░░░░░  50% · {when(plain.identity.resets_at)} · 2h13m",
-        "    ▲ folga +5,7 pp · ICS 22,6 %/h · saldo ideal 44,3%",
+        f"5h  ██████████░░░░░░░░░░  50% · {when(plain.identity.resets_at)}",
+        "    Restam 50% e faltam 2 horas e 13 minutos, então dá para gastar 22,6% por hora",
         "▸ claude",
-        f"5h  ████████┃████████░░░░  80% · {when(five.identity.resets_at)} · 2h13m",
-        "    ▲ folga +35,7 pp · ICS 36,1 %/h · saldo ideal 44,3%",
-        f"7d  ██████░░░░░░░░░░░░░┃░  30% · {when(week.identity.resets_at)} · 6d23h · ◀ gargalo",
-        "    ▼ contenção -69,4 pp · ICS 4,3 %/dia · saldo ideal 99,4%",
+        f"5h  ████████████████░░░░  80% · {when(five.identity.resets_at)}",
+        "    Restam 80% e faltam 2 horas e 13 minutos, então dá para gastar 36,1% por hora",
+        f"7d  ██████░░░░░░░░░░░░░░  30% · {when(week.identity.resets_at)} · ◀ gargalo",
+        "    Restam 30% e faltam 6 dias e 23 horas, então dá para gastar 4,3% por dia",
         "",
-        "● ok · fonte: comando /usage do agy",
+        "● ok · última leitura há menos de 1 minuto · fonte: comando /usage do agy",
     ]
 
 
@@ -109,9 +127,9 @@ def test_percent_column_stays_aligned_without_marker_or_bar() -> None:
         if not line.startswith(" ")
     ]
     assert [row.split(" · ")[0] for row in rows] == [
-        "5h       ████████┃████████████ 100%",
-        "7d       █░░░░░░░░░░░░░░░░░░░    7%",
-        f"monthly  {' ' * 21}   --",
+        "5h       ████████████████████ 100%",
+        "7d       █░░░░░░░░░░░░░░░░░░░   7%",
+        f"monthly  {' ' * 20}   --",
     ]
 
 
@@ -162,8 +180,8 @@ def test_window_without_value_or_reset() -> None:
     empty = metric(value=None, resets_in=None, availability=Availability.UNAVAILABLE)
     body = card(snapshot(CODEX, empty)).body
     assert body.splitlines()[:2] == [
-        f"5h  {' ' * 21}   -- · × indisponível",
-        "    ICS indisponível · sem leitura válida",
+        f"5h  {' ' * 20}   -- · × indisponível",
+        "    Ainda não há leitura desta janela",
     ]
 
 
@@ -207,7 +225,7 @@ def test_matches_status_for_the_same_snapshot(state, kwargs) -> None:
 
 @pytest.mark.parametrize(
     ("harness", "command"),
-    [(Harness.CLAUDE_CODE, "metreo claude install"), (CODEX, "metreo codex collect")],
+    [(Harness.CLAUDE_CODE, "metreo claude collect"), (CODEX, "metreo codex collect")],
 )
 def test_card_without_snapshot(harness, command) -> None:
     """CA7: nunca coletado, com o comando da primeira leitura."""
@@ -274,7 +292,7 @@ def test_window_shows_every_attribute_out_of_the_ordinary(window, state, expecte
 @pytest.mark.parametrize(
     ("harness", "source"),
     [
-        (Harness.CLAUDE_CODE, "statusline do Claude Code"),
+        (Harness.CLAUDE_CODE, "statusline e consulta de uso do Claude Code"),
         (CODEX, "app-server do Codex CLI"),
         (AGY, "comando /usage do agy"),
         (Harness.OPENCODE_GO, "API do OpenCode Go"),
@@ -327,16 +345,19 @@ def test_every_harness_state_has_its_own_symbol_and_label() -> None:
     assert len(set(MARK_SYMBOLS.values())) == len(MARK_SYMBOLS)
 
 
-# Issue #15: ICS, marcador e saúde do provedor
+# Issue #86: a frase no lugar do ICS, do marcador e dos símbolos de condição
+
+OLD_WORDS = re.compile(r"\b(ICS|pp|folga|contenção|equilíbrio|saldo ideal)\b|[┃▲=▼]")
 
 
 @pytest.mark.parametrize(("window", "line"), PRD_SCENARIOS)
-def test_card_shows_the_same_index_as_status_with_a_symbol(window, line) -> None:
-    """Issue #15, CA2."""
-    rate, ideal, condition = line.split("; ")
-    symbol = {"folga": "▲", "equilíbrio": "=", "contenção": "▼"}[condition.split()[0]]
-    assert f"    {symbol} {condition} · {rate} · {ideal}" in windows(card(snapshot(CODEX, window)))
-    assert set(CONDITION_SYMBOLS.values()) == {"▲", "=", "▼"}
+def test_card_has_no_old_pace_words_marker_or_condition_symbols(window, line) -> None:
+    """Issue #86, CA6: o que o `status` chama de ICS e condição não aparece no cartão."""
+    stored = snapshot(CODEX, window)
+    text = card(stored, health=HealthRead())
+    assert not OLD_WORDS.search(f"{text.highlight}\n{text.body}")
+    assert phrases(text)[0].startswith("Restam ")
+    assert line.split("; ")[0] in status.render_summary(reads(codex_cli=stored), NOW)
 
 
 def rolling():
@@ -347,68 +368,51 @@ def rolling():
     return replace(window, identity=identity)
 
 
+@pytest.mark.parametrize(("width", "bar_cells"), [(75, 20), (55, 10)])
 @pytest.mark.parametrize(
-    ("window", "reason"),
+    "window",
     [
-        (rolling(), "janela móvel ou desconhecida"),
-        (metric(window="monthly"), "duração da janela desconhecida"),
-        (metric(availability=Availability.UNAVAILABLE), "sem leitura válida"),
-        (metric(resets_in=None), "renovação desconhecida"),
-        (metric(resets_in=timedelta(minutes=-1)), "renovação já passou"),
-        (metric(age=timedelta(seconds=181)), "leitura antiga"),
-        (metric(resets_in=timedelta(hours=6)), "renovação além da duração"),
+        metric(window="7d", value=53.0, resets_in=timedelta(days=3, hours=4)),
+        rolling(),
+        metric(age=timedelta(minutes=12)),
+        metric(resets_in=timedelta(hours=6), blocking=Blocking.BLOCKED),
     ],
 )
-def test_index_without_calculation_shows_only_the_reason(window, reason) -> None:
-    """Issue #15, CA3: nas duas interfaces, sem taxa, saldo ideal nem condição."""
-    stored = snapshot(CODEX, window)
-    summary = status.render_summary(reads(codex_cli=stored), NOW)
-    body = card(stored).body
-    assert f"ICS indisponível; {reason}" in summary
-    assert f"ICS indisponível · {reason}" in " ".join(body.split())
-    for text in (summary, body):
-        assert not any(word in text for word in ("%/", "saldo ideal", "folga", "contenção", "┃"))
+def test_sentence_comes_whole_below_the_window_line(window, width, bar_cells) -> None:
+    """Issue #86, CA7: inteira, abaixo da linha, quebrada entre palavras (80 e 120 colunas)."""
+    text = card(snapshot(CODEX, window), width=width, bar_cells=bar_cells)
+    expected = spending_sentence(window, DEFAULT_POLICIES[CODEX], NOW)
+    assert phrases(text) == [expected]
+    lines = windows(text)
+    assert all(len(line) <= width for line in lines)
+    assert lines[0].startswith(window.identity.window)
+    assert "2h13m" not in lines[0]
+    if window.identity.resets_at is not None:
+        assert when(window.identity.resets_at) in lines[0]
 
 
-def test_blocked_window_still_shows_the_index() -> None:
-    """Issue #15, CA5."""
-    stored = snapshot(CODEX, metric(blocking=Blocking.BLOCKED))
-    lines = status.render_summary(reads(codex_cli=stored), NOW).splitlines()
-    index = next(i for i, line in enumerate(lines) if line.startswith("  5h:"))
-    assert "bloqueado" in lines[index]
-    assert lines[index + 1].startswith("    ICS 18,9 %/h")
-    body = "\n".join(windows(card(stored)))
-    assert "■ bloqueado" in body
-    assert "ICS 18,9 %/h" in body
+def test_window_line_keeps_the_marks_of_the_window() -> None:
+    """Issue #86, CA7: os símbolos das marcas continuam na linha da janela."""
+    first = metric(blocking=Blocking.BLOCKED, precision=Precision.ESTIMATED)
+    second = metric(value=90.0, window="7d", age=timedelta(seconds=181))
+    lines = [
+        line for line in windows(card(snapshot(CODEX, first, second))) if not line.startswith(" ")
+    ]
+    assert "■ bloqueado" in lines[0]
+    assert "≈ estimado" in lines[0]
+    assert "◀ gargalo" in lines[0]
+    assert "◷ antigo" in lines[1]
 
 
-@pytest.mark.parametrize(
-    ("remaining", "ideal", "drawn"),
-    [
-        (75, 50, "█████┃██░░░"),
-        (20, 50, "██░░░┃░░░░░"),
-        (50, 100, "█████░░░░░┃"),
-        (75, None, "███████░░░"),
-    ],
-)
-def test_bar_marks_the_ideal_balance_between_cells(remaining, ideal, drawn) -> None:
-    """Issue #15, CA6."""
-    assert bar(remaining, 10, ideal) == drawn
-
-
-@pytest.mark.parametrize("cells", [10, 20])
-def test_bar_marker_never_contradicts_the_numbers(cells) -> None:
-    """Issue #15, CA7: restante de 0 a 100 contra ideal acima de 0 até 100."""
-    values = [step / 2 for step in range(201)] + [0.001, 99.999]
-    for remaining in values:
-        for ideal in (value for value in values if value > 0):
-            text = bar(remaining, cells, ideal)
-            marker, filled = text.index("┃"), text.count("█")
-            assert len(text) == cells + 1
-            if remaining >= ideal:
-                assert marker <= filled, (remaining, ideal, text)
-            if remaining <= ideal:
-                assert marker >= filled, (remaining, ideal, text)
+@pytest.mark.parametrize("harness", list(Harness))
+def test_card_always_shows_the_age_of_the_last_reading(harness) -> None:
+    """Issue #86, CA15: em todos os harnesses, junto do estado."""
+    found = metric(harness)
+    stored = replace(snapshot(harness, found), last_success_at=NOW - timedelta(minutes=2))
+    assert "● ok · última leitura há 2 minutos" in " ".join(card(stored, harness).body.split())
+    for moment in (None, NOW + timedelta(minutes=1)):
+        other = card(replace(stored, last_success_at=moment), harness)
+        assert "última leitura há" not in other.body
 
 
 PAGES = {
@@ -548,10 +552,9 @@ def test_coincidence_names_the_signal_without_a_cause() -> None:
 
 
 def test_provider_symbols_are_distinct() -> None:
-    """Issue #15, CA20: estados, condições, incidente e coincidência sem depender de cor."""
+    """Issue #15, CA20: estados, incidente e coincidência sem depender de cor."""
     symbols = [
         *HEALTH_SYMBOLS.values(),
-        *CONDITION_SYMBOLS.values(),
         COINCIDENCE_SYMBOL,
     ]
     assert len(set(symbols)) == len(symbols)

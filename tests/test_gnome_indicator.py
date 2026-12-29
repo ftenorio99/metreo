@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from gnome_fakes import NOW, Loop, reading
 from metreo.core.alerts import AlertError
 from metreo.interfaces.gnome import indicator, menu
+from metreo.interfaces.gnome.collection import ClaudeCollection
 from metreo.interfaces.gnome.state import AlertsReading, Plan
 from test_status_cli import metric, snapshot
 
@@ -166,3 +167,67 @@ def test_missing_panel_warns_once_per_drop() -> None:
     assert len(loop.warnings) == 2
     loop.finish()
     assert loop.backend.shown()["quit"] == "Sair"
+
+
+class Running:
+    def __init__(self) -> None:
+        self.waited = False
+
+    def wait(self) -> None:
+        self.waited = True
+
+
+class Collection:
+    def __init__(self) -> None:
+        self.started: list[Running] = []
+
+    def start(self):
+        self.started.append(Running())
+        return self.started[-1]
+
+
+def test_collects_claude_on_open_and_every_120_s_without_blocking() -> None:
+    """Issue #86, CA10: a espera vai para outra thread e o estado é relido no fim."""
+    reader, collection = Reader(), Collection()
+    loop = Loop(reader, collection=collection)
+    assert set(loop.backend.timers) == {30, 120}
+    assert len(collection.started) == 1 and not collection.started[0].waited
+    loop.finish()
+    assert collection.started[0].waited
+    assert len(reader.forced) == 2
+    loop.backend.timers[120]()
+    assert len(collection.started) == 2
+    loop.finish()
+    assert len(reader.forced) == 3
+
+
+def test_closing_ends_the_collection_it_started() -> None:
+    """Issue #86, CA10: sessão própria, `SIGTERM` e espera de até 6 s."""
+    calls: list = []
+
+    class Child:
+        code = None
+
+        def __init__(self, argv, **kwargs) -> None:
+            calls.append(("spawn", argv, kwargs))
+
+        def poll(self):
+            return self.code
+
+        def terminate(self) -> None:
+            calls.append(("terminate",))
+
+        def wait(self, timeout=None) -> None:
+            calls.append(("wait", timeout))
+
+    environ = {"PATH": "/x", "METREO_OPENCODE_GO_API_KEY": "segredo"}
+    collection = ClaudeCollection("/py", Child, environ)
+    child = collection.start()
+    assert collection.start() is None
+    _, argv, kwargs = calls[0]
+    assert argv == ["/py", "-I", "-m", "metreo", "claude", "collect"]
+    assert kwargs["start_new_session"] and kwargs["env"] == {"PATH": "/x"}
+    collection.close()
+    assert calls[1:] == [("terminate",), ("wait", 6.0)]
+    child.code = 0
+    assert collection.start() is None
