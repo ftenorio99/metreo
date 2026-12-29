@@ -307,7 +307,7 @@ As três opções não se combinam. As linhas compactas mostram, por harness, o 
 
 ### Ritmo sustentável (ICS)
 
-O Índice de Consumo Sustentável é o ritmo que gastaria o percentual restante exatamente até a renovação, em `%/h` (janelas de até um dia) ou `%/dia`. O **saldo ideal** é o que restaria num gasto uniforme; A condição compara o restante com o saldo ideal: `folga` (acima), `equilíbrio` (até 1 ponto percentual para cada lado) ou `contenção` (abaixo). Sem cálculo, aparece `ICS indisponível` e o motivo. Esses termos aparecem no `status`, nos alertas e na configuração do alerta de ritmo.
+O Índice de Consumo Sustentável é o ritmo que gastaria o percentual restante exatamente até a renovação, em `%/h` (janelas de até um dia) ou `%/dia`. O **saldo ideal** é o que restaria num gasto uniforme. A condição compara o restante com o saldo ideal: `folga` (acima), `equilíbrio` (até 1 ponto percentual para cada lado) ou `contenção` (abaixo). Sem cálculo, aparece `ICS indisponível` e o motivo. Esses termos aparecem no `status`, nos alertas e na configuração do alerta de ritmo.
 
 A TUI e o menu do indicador mostram, em cada janela, uma frase como `Restam 53% e faltam 3 dias e 4 horas, então dá para gastar 16,7% por dia`, ou o motivo de não haver conta. A taxa é o ICS; faltando menos de uma hora ou de um dia, a frase não traz taxa.
 
