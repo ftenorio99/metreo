@@ -415,6 +415,20 @@ def test_card_always_shows_the_age_of_the_last_reading(harness) -> None:
         assert "última leitura há" not in other.body
 
 
+def test_blocked_window_still_shows_the_sentence() -> None:
+    """Issue #15, CA5, e issue #86, CA7: o bloqueio não tira a frase; o `status` mantém o ICS."""
+    stored = snapshot(CODEX, metric(blocking=Blocking.BLOCKED))
+    lines = status.render_summary(reads(codex_cli=stored), NOW).splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith("  5h:"))
+    assert "bloqueado" in lines[index]
+    assert lines[index + 1].startswith("    ICS 18,9 %/h")
+    text = card(stored)
+    assert "■ bloqueado" in windows(text)[0]
+    assert phrases(text) == [
+        "Restam 42% e faltam 2 horas e 13 minutos, então dá para gastar 18,9% por hora"
+    ]
+
+
 PAGES = {
     Harness.CLAUDE_CODE: ("Anthropic", "https://status.claude.com"),
     CODEX: ("OpenAI", "https://status.openai.com"),
