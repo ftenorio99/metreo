@@ -1,0 +1,29 @@
+{
+  "origin": "synthetic",
+  "received_at": "2026-12-01T12:00:00+00:00",
+  "bodies": [
+    {
+      "updatedAt": 1796126400000,
+      "stale": false,
+      "components": [
+        {
+          "service": "go",
+          "status": "operational"
+        },
+        {
+          "service": "inference",
+          "status": "operational"
+        }
+      ],
+      "incidents": [
+        {
+          "id": "incidente-1",
+          "service": "go",
+          "status": "degraded",
+          "startedAt": 1796108400000,
+          "resolvedAt": 1796112000000
+        }
+      ]
+    }
+  ]
+}

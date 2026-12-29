@@ -1,0 +1,22 @@
+{
+  "origin": "synthetic",
+  "received_at": "2026-12-01T12:00:00+00:00",
+  "bodies": [
+    {
+      "usage": {
+        "rolling": {
+          "percent": 40,
+          "resetsAt": "2026-12-01T14:00:00.000Z"
+        },
+        "weekly": {
+          "percent": 25,
+          "resetsAt": "2026-12-04T12:00:00.000Z"
+        },
+        "monthly": {
+          "percent": 10,
+          "resetsAt": "2026-12-21T12:00:00.000Z"
+        }
+      }
+    }
+  ]
+}
