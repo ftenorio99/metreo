@@ -643,3 +643,47 @@ No clone, os comandos rodam pelo ambiente de desenvolvimento, com `uv run`:
 uv run metreo --version
 uv run python -m metreo --version
 ```
+
+**Fixtures e testes de contrato**
+
+`tests/fixtures/<fonte>.json` guarda uma amostra reduzida e sanitizada da resposta de cada fonte: `claude_code`, `codex_cli`, `antigravity`, `opencode_go`, `status_anthropic`, `status_openai` e `status_opencode`. O `make test` passa cada amostra pela conversão do coletor e confere que a falta ou o tipo errado de um campo obrigatório vira `schema_drift`.
+
+O campo `origin` diz de onde a amostra veio. Uma fixture `synthetic` foi montada a partir dos formatos que o código declara: ela prova que o METREO continua lendo o que já espera, mas **não** prova que o provedor ainda responde assim. Só uma fixture `captured` registra uma resposta real, do dia em `received_at`.
+
+Para trocar uma fixture por uma captura, numa máquina com as contas configuradas:
+
+```bash
+uv run python tests/provider_samples.py capture codex_cli           # só mostra
+uv run python tests/provider_samples.py capture codex_cli --write   # grava em tests/fixtures/
+git diff tests/fixtures/                                            # revise antes do commit
+make test
+```
+
+A do Claude Code não é consultada: o utilitário lê da entrada padrão o JSON que o Claude Code entrega à `statusLine` (até 1 MiB). Para obtê-lo, aponte por um momento o `statusLine.command` para `cat > /tmp/statusline.json`, envie duas mensagens, restaure o comando, rode o comando abaixo e apague o arquivo, que é o corpo bruto:
+
+```bash
+uv run python tests/provider_samples.py capture claude_code --write < /tmp/statusline.json
+rm /tmp/statusline.json
+```
+
+A sanitização mantém só uma lista fechada de campos e troca identificadores e textos livres por valores fixos. Mesmo assim, revise o `git diff`: o que entra no commit fica no histórico. Não salve o corpo bruto de uma resposta no repositório nem o cole numa issue.
+
+**Diagnóstico e testes live**
+
+Os dois consultam os provedores de verdade, com as sessões do `codex` e do `agy` e a chave do OpenCode Go que já estão configuradas, e as páginas de status públicas. Nenhum roda no CI, faz parte do `make test` ou altera o estado do METREO.
+
+```bash
+make smoke      # uma linha por fonte; `check codex_cli` consulta uma só
+make test-live  # a suíte live (METREO_LIVE_TESTS=1), com os motivos dos pulos
+```
+
+| Resultado | O que fazer |
+|---|---|
+| `ok` | nada |
+| `sem leitura` | a resposta é válida, mas não trouxe janela de limite; tente de novo depois de usar o harness |
+| `ausente` | instale o executável ou ponha-o no `PATH`; no OpenCode Go, configure a chave (`metreo opencode-go key set`) |
+| `falhou (schema_drift)` | o formato mudou: abra uma issue com as linhas de drift (caminho, categoria e tipos), sem o corpo; a captura só volta a funcionar depois de o coletor ser corrigido |
+| linha de drift `unknown_fields` | o provedor acrescentou um campo que o METREO ignora; não é falha |
+| `falhou (auth_error)` | refaça o login no harness ou confira a chave e o cofre |
+| `falhou (http_error)` | o provedor respondeu com erro; depois de um 429, espere 5 minutos, porque estes comandos não respeitam nem gravam o cooldown |
+| outro `falhou` (`timeout`, `network_error`, `process_error`, `invalid_response`) | confira a rede e o harness e rode de novo |
