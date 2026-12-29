@@ -1,0 +1,49 @@
+{
+  "origin": "synthetic",
+  "received_at": "2026-12-01T12:00:00+00:00",
+  "bodies": [
+    {
+      "status": "SUCCESS",
+      "command": {
+        "data": {
+          "groups": [
+            {
+              "name": "Grupo 1",
+              "buckets": [
+                {
+                  "id": "gemini-1",
+                  "window": "weekly",
+                  "remaining_fraction": 0.8,
+                  "reset_time": "2026-12-04T12:00:00.000Z"
+                },
+                {
+                  "id": "gemini-2",
+                  "window": "5h",
+                  "remaining_fraction": 0.45,
+                  "reset_time": "2026-12-01T14:00:00.000Z"
+                }
+              ]
+            },
+            {
+              "name": "Grupo 2",
+              "buckets": [
+                {
+                  "id": "3p-1",
+                  "window": "weekly",
+                  "remaining_fraction": 0.8,
+                  "reset_time": "2026-12-04T12:00:00.000Z"
+                },
+                {
+                  "id": "3p-2",
+                  "window": "5h",
+                  "remaining_fraction": 0.45,
+                  "reset_time": "2026-12-01T14:00:00.000Z"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "origin": "synthetic",
+  "received_at": "2026-12-01T12:00:00+00:00",
+  "bodies": [
+    {
+      "session_id": "sessao-sintetica",
+      "cost": {
+        "total_api_duration_ms": 1000
+      },
+      "rate_limits": {
+        "five_hour": {
+          "used_percentage": 37,
+          "resets_at": 1796133600
+        },
+        "seven_day": {
+          "used_percentage": 12.5,
+          "resets_at": 1796385600
+        }
+      }
+    }
+  ]
+}
