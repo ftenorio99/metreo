@@ -796,6 +796,15 @@ def test_live_suite_passes_with_a_good_response(tmp_path):
     assert len(codex.records("pid")) == 1
 
 
+def test_live_suite_passes_without_windows(tmp_path):
+    Fake(tmp_path / "bin", standard({"rateLimits": {}}))
+
+    run = _live(tmp_path, "-k", "codex_cli", METREO_LIVE_TESTS="1")
+
+    assert run.returncode == 0, run.stdout
+    assert "1 passed" in run.stdout
+
+
 def test_live_suite_fails_on_drift_without_the_body(tmp_path):
     broken = rate_result()
     broken["rateLimits"]["primary"]["usedPercent"] = SENTINEL

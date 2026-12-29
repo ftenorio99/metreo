@@ -1,6 +1,7 @@
 """Contrato das respostas dos provedores sobre as fixtures versionadas (issue #72)."""
 
 import copy
+import re
 from datetime import datetime
 
 import pytest
@@ -90,13 +91,21 @@ def _received_at(fixture: dict) -> datetime:
 
 
 def _targets(value: object, segments: list[str]):
-    """Pares de contêiner e chave em que o caminho existe."""
+    """Pares de contêiner e chave em que o caminho existe.
+
+    Só desce no contêiner do tipo que o segmento pede: numa captura, uma lista ou um mapa
+    pode vir `null`, e aí o caminho não tem alvo.
+    """
     head, *rest = segments
-    if head in ("[]", "*"):
-        children = value if head == "[]" else value.values()
-        for child in children:
+    if head == "[]":
+        for child in value if isinstance(value, list) else ():
             yield from _targets(child, rest)
-    elif isinstance(value, dict) and head in value:
+    elif not isinstance(value, dict):
+        return
+    elif head == "*":
+        for child in value.values():
+            yield from _targets(child, rest)
+    elif head in value:
         if rest:
             yield from _targets(value[head], rest)
         else:
@@ -182,11 +191,24 @@ def test_wrong_type_is_schema_drift(name, index, path):
     ("origin", "outcome"),
     [("synthetic", pytest.fail.Exception), ("captured", pytest.skip.Exception)],
 )
-def test_field_without_target_depends_on_origin(origin, outcome):
-    fixture = {"origin": origin, "bodies": [{"incidents": []}]}
+@pytest.mark.parametrize(
+    ("body", "path"),
+    [
+        ({"incidents": []}, "incidents.[].id"),
+        ({"incidents": None}, "incidents.[].id"),
+        ({"rateLimitsByLimitId": None}, "rateLimitsByLimitId.*.primary.usedPercent"),
+        ({"rateLimitsByLimitId": {}}, "rateLimitsByLimitId.*.primary.usedPercent"),
+        (
+            {"rateLimitsByLimitId": {"codex": {"primary": None}}},
+            "rateLimitsByLimitId.*.primary.usedPercent",
+        ),
+    ],
+)
+def test_field_without_target_depends_on_origin(origin, outcome, body, path):
+    fixture = {"origin": origin, "bodies": [body]}
 
-    with pytest.raises(outcome, match=r"incidents\.\[\]\.id"):
-        _require_target(fixture, 0, "incidents.[].id")
+    with pytest.raises(outcome, match=re.escape(path)):
+        _require_target(fixture, 0, path)
 
 
 # --- Fixtures sanitizadas ----------------------------------------------------------------
