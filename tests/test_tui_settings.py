@@ -839,19 +839,29 @@ def test_without_a_vault_the_screen_points_to_the_variable(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize(
-    "line",
+    ("keys", "action", "line"),
     [
-        "não foi possível gravar no cofre de segredos",
-        "não foi possível remover a chave do cofre de segredos",
+        (
+            (*UP_TO_SET, "enter", "x", "enter"),
+            "set",
+            "não foi possível gravar no cofre de segredos",
+        ),
+        (
+            (*UP_TO_CLEAR, "enter", "s"),
+            "clear",
+            "não foi possível remover a chave do cofre de segredos",
+        ),
     ],
 )
-def test_a_refusal_of_the_vault_is_shown(line) -> None:
+def test_a_refusal_of_the_vault_is_shown(keys, action, line) -> None:
     """CA15."""
     world = SettingsWorld()
 
     async def steps(pilot) -> None:
-        await open_settings(pilot, *UP_TO_SET, "enter", "x", "enter")
-        world.keys("set")[0].end(1, err=f"opencode-go: {line}\n")
+        await open_settings(pilot, *keys)
+        (child,) = [child for child in world.keys() if child.argv[-1] != "status"]
+        assert child.argv[-1] == action
+        child.end(1, err=f"opencode-go: {line}\n")
         await world.advance(pilot, 0.2)
         assert message(world.app) == f"! {line}"
 
