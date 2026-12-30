@@ -369,12 +369,15 @@ class Settings:
         self.terminal.wait_until(found)
         return found()[0]
 
-    def finish(self, action) -> tuple[int, float]:
-        started = time.monotonic()
+    def leave(self, action) -> None:
         if action in ("q", "\x03"):
             self.terminal.press(action)
         else:
             self.terminal.process.send_signal(action)
+
+    def finish(self, action) -> tuple[int, float]:
+        started = time.monotonic()
+        self.leave(action)
         return self.terminal.exit_code(), time.monotonic() - started
 
 
@@ -522,3 +525,23 @@ def test_leaving_while_saving_the_threshold(environment, settings, action, expec
 
     assert code == expected and seconds < 6.5
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(("action", "expected"), ENDINGS)
+def test_leaving_waits_for_the_threshold_to_be_saved(
+    environment, settings, action, expected
+) -> None:
+    """Issue #83, CA3: a trava é liberada depois do pedido de saída e antes dos 5 s."""
+    path = settings_file(environment)
+    path.write_bytes(b'{"schema_version": 1, "entries": [{"deficit_threshold": 10}]}\n')
+    tui = settings()
+    tui.open()
+    with files.locked(path.parent / "settings.lock", time.monotonic()):
+        tui.send("\r", "7", "\r")
+        tui.see("gravando o limiar")
+        tui.leave(action)
+        tui.wait(1.5)
+        assert tui.terminal.process.poll() is None
+
+    assert tui.terminal.exit_code() == expected
+    assert b'"deficit_threshold": 7.0' in path.read_bytes()
